@@ -1,0 +1,4 @@
+# Playground session state (created at runtime, never committed)
+.playground/
+
+node_modules/

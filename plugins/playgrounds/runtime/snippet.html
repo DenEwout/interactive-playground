@@ -1,0 +1,241 @@
+<!-- BEGIN PG RUNTIME v1 (embedded verbatim; do not edit by hand - see PROTOCOL.md) -->
+<style>
+  #pg-toast {
+    position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%) translateY(80px);
+    background: #222; color: #fff; border: 1px solid #444; border-radius: 8px;
+    padding: 10px 18px; font: 14px/1.4 system-ui, sans-serif; z-index: 99999;
+    transition: transform .25s ease, opacity .25s ease; opacity: 0; pointer-events: none;
+    max-width: 80vw;
+  }
+  #pg-toast.pg-show { transform: translateX(-50%) translateY(0); opacity: 1; }
+  #pg-banner {
+    position: fixed; top: 0; left: 0; right: 0; z-index: 99998;
+    background: #7a5b00; color: #fff; font: 13px/1.4 system-ui, sans-serif;
+    padding: 8px 16px; text-align: center; display: none;
+  }
+</style>
+<div id="pg-banner"></div>
+<div id="pg-toast"></div>
+<script>
+(function () {
+  'use strict';
+  var pg = {};
+  window.pg = pg;
+
+  var mode = null;             // 'api' | 'fallback' | null while detecting
+  var htmlVersion = null;      // last seen /api/status htmlVersion
+  var pollFailures = 0;
+  var toastTimer = null;
+
+  /* ---------- UI helpers ---------- */
+
+  function toast(text) {
+    var el = document.getElementById('pg-toast');
+    if (!el) return;
+    el.textContent = text;
+    el.className = 'pg-show';
+    if (toastTimer) clearTimeout(toastTimer);
+    toastTimer = setTimeout(function () { el.className = ''; }, 2600);
+  }
+
+  function banner(text) {
+    var el = document.getElementById('pg-banner');
+    if (!el) return;
+    el.textContent = text;
+    el.style.display = text ? 'block' : 'none';
+  }
+
+  /* ---------- transport ---------- */
+
+  function makeNonce() {
+    return 'n' + Date.now().toString(36) + Math.random().toString(36).slice(2, 10);
+  }
+
+  function post(path, body, ok, fail) {
+    var xhr = new XMLHttpRequest();
+    xhr.open('POST', path, true);
+    xhr.setRequestHeader('Content-Type', 'application/json');
+    xhr.onreadystatechange = function () {
+      if (xhr.readyState !== 4) return;
+      if (xhr.status >= 200 && xhr.status < 300) { if (ok) ok(xhr.responseText); }
+      else { if (fail) fail(xhr.status); }
+    };
+    xhr.onerror = function () { if (fail) fail(0); };
+    xhr.send(JSON.stringify(body));
+  }
+
+  function get(path, ok, fail) {
+    var xhr = new XMLHttpRequest();
+    xhr.open('GET', path, true);
+    xhr.onreadystatechange = function () {
+      if (xhr.readyState !== 4) return;
+      if (xhr.status >= 200 && xhr.status < 300) { if (ok) ok(xhr.responseText); }
+      else { if (fail) fail(xhr.status); }
+    };
+    xhr.onerror = function () { if (fail) fail(0); };
+    xhr.send();
+  }
+
+  /* ---------- clipboard fallback (copy-to-prompt mode) ---------- */
+
+  function copyText(text, done) {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(function () { done(true); },
+        function () { legacyCopy(text, done); });
+    } else {
+      legacyCopy(text, done);
+    }
+  }
+
+  function legacyCopy(text, done) {
+    var ta = document.createElement('textarea');
+    ta.value = text;
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.select();
+    var ok = false;
+    try { ok = document.execCommand('copy'); } catch (e) { ok = false; }
+    document.body.removeChild(ta);
+    done(ok);
+  }
+
+  function formatForPrompt(msg) {
+    var lines = ['[playground feedback]', 'type: ' + msg.type];
+    if (msg.text) lines.push('text: ' + msg.text);
+    if (msg.target) lines.push('target: ' + (typeof msg.target === 'string' ? msg.target : JSON.stringify(msg.target)));
+    if (msg.data && Object.keys(msg.data).length) lines.push('data: ' + JSON.stringify(msg.data));
+    return lines.join('\n');
+  }
+
+  /* ---------- public API ---------- */
+
+  pg.send = function (type, payload) {
+    payload = payload || {};
+    var msg = {
+      type: type,
+      text: payload.text || undefined,
+      target: payload.target || undefined,
+      data: payload.data || undefined,
+      nonce: makeNonce()
+    };
+    if (mode === 'api') {
+      post('/api/message', msg, function () {
+        toast('Sent to Claude — watch the page update');
+      }, function () {
+        toast('Could not reach the playground server');
+        registerFailure();
+      });
+    } else {
+      copyText(formatForPrompt(msg), function (ok) {
+        toast(ok ? 'Copied — paste it into Claude Code' : 'Copy failed — select and copy manually');
+      });
+    }
+  };
+
+  pg.feedback = function (text, target) { pg.send('feedback', { text: text, target: target }); };
+  pg.action = function (action, extra) {
+    var data = { action: action };
+    if (extra) { for (var k in extra) { if (extra.hasOwnProperty(k)) data[k] = extra[k]; } }
+    pg.send('action', { data: data });
+  };
+  pg.answer = function (questionId, choice, correct) {
+    pg.send('answer', { data: { questionId: questionId, choice: choice, correct: !!correct } });
+  };
+  pg.regenerate = function (scope) { pg.send('regenerate', { data: { scope: scope || 'page' } }); };
+  pg.done = function (data) { pg.send('done', { data: data }); };
+  pg.mode = function () { return mode; };
+
+  /* ---------- live reload + state restore ---------- */
+
+  function saveState() {
+    try {
+      var state = { scrollX: window.scrollX || 0, scrollY: window.scrollY || 0, inputs: {} };
+      var els = document.querySelectorAll('input, textarea, select');
+      for (var i = 0; i < els.length; i++) {
+        var el = els[i];
+        var key = el.id || ('idx' + i);
+        if (el.type === 'checkbox' || el.type === 'radio') state.inputs[key] = el.checked;
+        else state.inputs[key] = el.value;
+      }
+      sessionStorage.setItem('pg-state', JSON.stringify(state));
+    } catch (e) { /* sessionStorage unavailable: lose state, not the reload */ }
+  }
+
+  function restoreState() {
+    var raw;
+    try { raw = sessionStorage.getItem('pg-state'); } catch (e) { return; }
+    if (!raw) return;
+    try {
+      var state = JSON.parse(raw);
+      sessionStorage.removeItem('pg-state');
+      var els = document.querySelectorAll('input, textarea, select');
+      for (var i = 0; i < els.length; i++) {
+        var el = els[i];
+        var key = el.id || ('idx' + i);
+        if (!(key in state.inputs)) continue;
+        if (el.type === 'checkbox' || el.type === 'radio') el.checked = !!state.inputs[key];
+        else el.value = state.inputs[key];
+      }
+      window.scrollTo(state.scrollX || 0, state.scrollY || 0);
+    } catch (e) { /* corrupt state: ignore */ }
+  }
+
+  function registerFailure() {
+    pollFailures++;
+    if (pollFailures >= 5 && mode === 'api') {
+      mode = 'fallback';
+      banner('Playground server stopped — buttons now copy feedback to your clipboard instead.');
+    }
+  }
+
+  function pollStatus() {
+    if (mode !== 'api') return;
+    get('/api/status', function (body) {
+      pollFailures = 0;
+      var status;
+      try { status = JSON.parse(body); } catch (e) { return scheduleNextPoll(); }
+      if (htmlVersion === null) {
+        htmlVersion = status.htmlVersion;
+      } else if (status.htmlVersion !== htmlVersion) {
+        saveState();
+        location.reload();
+        return;
+      }
+      scheduleNextPoll();
+    }, function () {
+      registerFailure();
+      scheduleNextPoll();
+    });
+  }
+
+  function scheduleNextPoll() {
+    if (mode === 'api') setTimeout(pollStatus, 1000);
+  }
+
+  /* ---------- mode detection ---------- */
+
+  function init() {
+    restoreState();
+    if (location.protocol === 'file:') {
+      mode = 'fallback';
+      return;
+    }
+    get('/api/status', function (body) {
+      mode = 'api';
+      try { htmlVersion = JSON.parse(body).htmlVersion; } catch (e) { htmlVersion = null; }
+      scheduleNextPoll();
+    }, function () {
+      mode = 'fallback';
+      banner('No playground server detected — buttons copy feedback to your clipboard.');
+    });
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', init);
+  } else {
+    init();
+  }
+})();
+</script>
+<!-- END PG RUNTIME -->

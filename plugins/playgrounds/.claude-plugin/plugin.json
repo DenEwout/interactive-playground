@@ -1,0 +1,9 @@
+{
+  "name": "playgrounds",
+  "version": "0.1.0",
+  "description": "Interactive HTML playgrounds served by a tiny local server. Browser feedback flows straight back to Claude - no copy-paste round trips.",
+  "author": {
+    "name": "Ewout Van Gossum",
+    "email": "ewoutvangossum@gmail.com"
+  }
+}

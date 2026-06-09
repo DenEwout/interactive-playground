@@ -1,0 +1,132 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title><!-- PG:TITLE --></title>
+<style>
+  :root {
+    --bg: #0f1115; --panel: #171a21; --border: #2a2f3a;
+    --text: #e8eaf0; --muted: #9aa3b2; --accent: #4f8cff; --good: #34d399;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--text);
+    font: 15px/1.6 system-ui, -apple-system, "Segoe UI", sans-serif;
+    padding: 0 0 96px;
+  }
+  header { max-width: 1400px; margin: 0 auto; padding: 24px 24px 0; }
+  header h1 { font-size: 20px; margin: 0 0 4px; }
+  #pg-lineage { color: var(--muted); font-size: 13px; }
+
+  #pg-gallery {
+    max-width: 1400px; margin: 0 auto; padding: 20px 24px;
+    display: grid; grid-template-columns: repeat(auto-fit, minmax(360px, 1fr)); gap: 18px;
+  }
+
+  /* Variant card pattern - replicate per variant (A/B/C):
+     <article class="pg-variant" id="variant-A">
+       <div class="pg-variant-bar">
+         <strong>Variant A &mdash; short label</strong>
+         <span>
+           <button onclick="pg.action('prefer', {variant: 'A'})">&#9733; I prefer this</button>
+           <button onclick="pg.action('remix', {variant: 'A'})">&#8634; Remix</button>
+         </span>
+       </div>
+       <div class="pg-variant-canvas">
+         ...the design itself, styles scoped inline or via a unique prefix...
+       </div>
+       <div class="pg-variant-note">
+         <input type="text" id="note-A" placeholder="Notes on this variant..."
+                onkeydown="if (event.key === 'Enter') pgVariantNote('A')">
+         <button onclick="pgVariantNote('A')">Send</button>
+       </div>
+     </article> */
+  .pg-variant {
+    border: 1px solid var(--border); border-radius: 12px; overflow: hidden;
+    background: var(--panel); display: flex; flex-direction: column;
+  }
+  .pg-variant-bar {
+    display: flex; justify-content: space-between; align-items: center; gap: 8px;
+    padding: 10px 14px; border-bottom: 1px solid var(--border); font-size: 13px;
+  }
+  .pg-variant-bar button {
+    border: 1px solid var(--border); border-radius: 7px; padding: 5px 10px;
+    background: var(--bg); color: var(--text); font-size: 12.5px; cursor: pointer;
+  }
+  .pg-variant-bar button:hover { border-color: var(--accent); }
+  .pg-variant-canvas { background: #fff; color: #111; min-height: 320px; overflow: auto; }
+  .pg-variant-note {
+    display: flex; gap: 8px; padding: 10px 14px; border-top: 1px solid var(--border);
+  }
+  .pg-variant-note input {
+    flex: 1; background: var(--bg); color: var(--text); border: 1px solid var(--border);
+    border-radius: 7px; padding: 7px 10px; font: inherit; font-size: 13px;
+  }
+  .pg-variant-note button {
+    border: 1px solid var(--border); border-radius: 7px; padding: 0 12px;
+    background: var(--bg); color: var(--text); cursor: pointer;
+  }
+
+  #pg-extra { max-width: 1400px; margin: 0 auto; padding: 0 24px; }
+
+  #pg-bar {
+    position: fixed; left: 0; right: 0; bottom: 0; z-index: 9999;
+    background: var(--panel); border-top: 1px solid var(--border);
+    display: flex; gap: 8px; align-items: center; padding: 12px 16px;
+  }
+  #pg-bar input {
+    flex: 1; background: var(--bg); color: var(--text);
+    border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; font: inherit;
+  }
+  #pg-bar button {
+    border: 1px solid var(--border); border-radius: 8px; padding: 10px 14px;
+    font: inherit; cursor: pointer; background: var(--bg); color: var(--text); white-space: nowrap;
+  }
+  #pg-bar button:hover { border-color: var(--accent); }
+  #pg-bar .pg-finish { color: var(--good); }
+</style>
+</head>
+<body>
+
+<header>
+  <h1><!-- PG:TITLE --></h1>
+  <div id="pg-lineage"><!-- PG:LINEAGE --></div>
+</header>
+
+<div id="pg-gallery">
+<!-- PG:CONTENT -->
+</div>
+
+<div id="pg-extra"></div>
+
+<div id="pg-bar">
+  <input id="pg-feedback-input" type="text"
+         placeholder="Direction for the next round (applies to all variants)&hellip;"
+         onkeydown="if (event.key === 'Enter') pgSendFeedback()">
+  <button onclick="pgSendFeedback()">Send</button>
+  <button onclick="pg.action('compare')">Compare variants</button>
+  <button class="pg-finish" onclick="pg.done()">Finish</button>
+</div>
+<script>
+  function pgSendFeedback() {
+    var el = document.getElementById('pg-feedback-input');
+    var text = el.value.replace(/^\s+|\s+$/g, '');
+    if (!text) return;
+    pg.feedback(text);
+    el.value = '';
+  }
+  function pgVariantNote(variant) {
+    var el = document.getElementById('note-' + variant);
+    if (!el) return;
+    var text = el.value.replace(/^\s+|\s+$/g, '');
+    if (!text) return;
+    pg.feedback(text, variant);
+    el.value = '';
+  }
+</script>
+
+<!-- PG:SNIPPET -->
+
+</body>
+</html>

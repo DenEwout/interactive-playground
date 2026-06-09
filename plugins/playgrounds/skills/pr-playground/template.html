@@ -1,0 +1,156 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title><!-- PG:TITLE --></title>
+<style>
+  :root {
+    --bg: #0f1115; --panel: #171a21; --border: #2a2f3a;
+    --text: #e8eaf0; --muted: #9aa3b2; --accent: #4f8cff;
+    --good: #34d399; --bad: #f87171;
+    --add-bg: #0d2818; --add-fg: #7ee2a8; --del-bg: #2d1215; --del-fg: #f1959b;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--text);
+    font: 14px/1.6 system-ui, -apple-system, "Segoe UI", sans-serif;
+    display: flex; min-height: 100vh;
+  }
+
+  nav#pg-files {
+    width: 280px; flex-shrink: 0; background: var(--panel);
+    border-right: 1px solid var(--border); padding: 16px 0;
+    position: sticky; top: 0; height: 100vh; overflow-y: auto;
+  }
+  nav#pg-files h2 { font-size: 13px; text-transform: uppercase; color: var(--muted); padding: 0 16px; margin: 0 0 8px; }
+  nav#pg-files a {
+    display: flex; justify-content: space-between; gap: 8px;
+    padding: 5px 16px; color: var(--text); text-decoration: none;
+    font-family: ui-monospace, Consolas, monospace; font-size: 12.5px;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  nav#pg-files a:hover { background: var(--bg); }
+  nav#pg-files .counts { color: var(--muted); flex-shrink: 0; }
+  nav#pg-files .counts .plus { color: var(--good); }
+  nav#pg-files .counts .minus { color: var(--bad); }
+
+  #pg-main { flex: 1; min-width: 0; padding: 20px 24px 120px; }
+  #pg-header { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 16px; }
+  #pg-header h1 { font-size: 19px; margin: 0; flex: 1; min-width: 200px; }
+  #pg-header button {
+    border: 1px solid var(--border); border-radius: 8px; padding: 9px 14px;
+    font: inherit; cursor: pointer; background: var(--panel); color: var(--text);
+  }
+  #pg-header .pg-approve { border-color: var(--good); color: var(--good); }
+  #pg-header .pg-reject { border-color: var(--bad); color: var(--bad); }
+
+  /* Diff pattern - replicate per file/hunk:
+     <section class="pg-file" id="file-src-foo-ts">
+       <h3 class="pg-file-name">src/foo.ts</h3>
+       <div class="pg-hunk" id="hunk-src-foo-ts-1">
+         <div class="pg-hunk-header">@@ -10,6 +10,8 @@
+           <button class="pg-comment-toggle" onclick="pgToggleComment('hunk-src-foo-ts-1')">&#128172; Comment</button>
+         </div>
+         <pre class="pg-diff"><span class="ctx"> unchanged</span>
+<span class="del">-removed</span>
+<span class="add">+added</span></pre>
+         <div class="pg-comment-box" hidden>
+           <textarea rows="2" placeholder="Comment on this hunk..."></textarea>
+           <button onclick="pgSendComment('hunk-src-foo-ts-1','src/foo.ts','@@ -10,6 +10,8 @@')">Send</button>
+         </div>
+       </div>
+     </section> */
+  .pg-file { margin-bottom: 28px; }
+  .pg-file-name {
+    font-family: ui-monospace, Consolas, monospace; font-size: 14px;
+    position: sticky; top: 0; background: var(--bg); padding: 8px 0; margin: 0 0 8px;
+    border-bottom: 1px solid var(--border);
+  }
+  .pg-hunk { border: 1px solid var(--border); border-radius: 8px; margin: 10px 0; overflow: hidden; }
+  .pg-hunk-header {
+    display: flex; justify-content: space-between; align-items: center;
+    background: var(--panel); color: var(--muted); padding: 6px 12px;
+    font-family: ui-monospace, Consolas, monospace; font-size: 12px;
+  }
+  .pg-comment-toggle {
+    background: none; border: 1px solid var(--border); border-radius: 6px;
+    color: var(--muted); font-size: 12px; cursor: pointer; padding: 3px 8px;
+  }
+  .pg-comment-toggle:hover { border-color: var(--accent); color: var(--text); }
+  pre.pg-diff {
+    margin: 0; padding: 10px 12px; overflow-x: auto;
+    font: 12.5px/1.55 ui-monospace, "Cascadia Code", Consolas, monospace;
+  }
+  pre.pg-diff span { display: block; }
+  pre.pg-diff .add { background: var(--add-bg); color: var(--add-fg); }
+  pre.pg-diff .del { background: var(--del-bg); color: var(--del-fg); }
+  pre.pg-diff .ctx { color: var(--muted); }
+  .pg-comment-box { display: flex; gap: 8px; padding: 10px 12px; background: var(--panel); border-top: 1px solid var(--border); }
+  .pg-comment-box textarea {
+    flex: 1; background: var(--bg); color: var(--text); border: 1px solid var(--border);
+    border-radius: 8px; padding: 8px 10px; font: inherit; resize: vertical;
+  }
+  .pg-comment-box button {
+    border: 1px solid var(--accent); background: var(--accent); color: #fff;
+    border-radius: 8px; padding: 0 14px; font: inherit; cursor: pointer; align-self: stretch;
+  }
+
+  #pg-review {
+    border: 1px solid var(--border); border-radius: 10px; background: var(--panel);
+    padding: 14px 16px; margin-top: 24px;
+  }
+  #pg-review h2 { margin-top: 0; font-size: 15px; }
+  #pg-review .entry { border-top: 1px solid var(--border); padding: 8px 0; }
+  #pg-review .entry .where { color: var(--muted); font: 12px ui-monospace, Consolas, monospace; }
+</style>
+</head>
+<body>
+
+<nav id="pg-files">
+  <h2>Files</h2>
+  <!-- PG:FILETREE -->
+</nav>
+
+<div id="pg-main">
+  <div id="pg-header">
+    <h1><!-- PG:TITLE --></h1>
+    <button class="pg-approve" onclick="pg.done({verdict: 'approve'})">&#10003; Approve</button>
+    <button class="pg-reject" onclick="pg.done({verdict: 'request-changes'})">Request changes</button>
+  </div>
+
+  <!-- PG:CONTENT -->
+
+  <div id="pg-review">
+    <h2>Review so far</h2>
+    <p class="pg-review-empty" style="color: var(--muted)">No comments yet - use the &#128172; buttons on any hunk.</p>
+    <!-- PG:REVIEW -->
+  </div>
+</div>
+
+<script>
+  function pgToggleComment(hunkId) {
+    var hunk = document.getElementById(hunkId);
+    if (!hunk) return;
+    var box = hunk.querySelector('.pg-comment-box');
+    if (!box) return;
+    box.hidden = !box.hidden;
+    if (!box.hidden) { var ta = box.querySelector('textarea'); if (ta) ta.focus(); }
+  }
+  function pgSendComment(hunkId, file, hunkHeader) {
+    var hunk = document.getElementById(hunkId);
+    if (!hunk) return;
+    var ta = hunk.querySelector('textarea');
+    var text = ta ? ta.value.replace(/^\s+|\s+$/g, '') : '';
+    if (!text) return;
+    pg.feedback(text, JSON.stringify({ file: file, hunk: hunkHeader }));
+    ta.value = '';
+    var box = hunk.querySelector('.pg-comment-box');
+    if (box) box.hidden = true;
+  }
+</script>
+
+<!-- PG:SNIPPET -->
+
+</body>
+</html>

@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title><!-- PG:TITLE --></title>
+<style>
+  :root {
+    --bg: #0f1115; --panel: #171a21; --border: #2a2f3a;
+    --text: #e8eaf0; --muted: #9aa3b2; --accent: #4f8cff; --accent-2: #34d399;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--text);
+    font: 16px/1.6 system-ui, -apple-system, "Segoe UI", sans-serif;
+    padding-bottom: 96px; /* room for the feedback bar */
+  }
+  main#pg-content { max-width: 960px; margin: 0 auto; padding: 32px 24px; }
+  h1, h2, h3 { line-height: 1.25; }
+  a { color: var(--accent); }
+  code, pre { font-family: ui-monospace, "Cascadia Code", Consolas, monospace; }
+  pre { background: var(--panel); border: 1px solid var(--border); border-radius: 8px; padding: 14px; overflow-x: auto; }
+
+  #pg-bar {
+    position: fixed; left: 0; right: 0; bottom: 0; z-index: 9999;
+    background: var(--panel); border-top: 1px solid var(--border);
+    display: flex; gap: 8px; align-items: center; padding: 12px 16px;
+  }
+  #pg-bar input {
+    flex: 1; background: var(--bg); color: var(--text);
+    border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; font: inherit;
+  }
+  #pg-bar button {
+    border: 1px solid var(--border); border-radius: 8px; padding: 10px 14px;
+    font: inherit; cursor: pointer; background: var(--bg); color: var(--text); white-space: nowrap;
+  }
+  #pg-bar button:hover { border-color: var(--accent); }
+  #pg-bar .pg-primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  #pg-bar .pg-finish { color: var(--accent-2); }
+</style>
+</head>
+<body>
+
+<main id="pg-content">
+<!-- PG:CONTENT -->
+</main>
+
+<div id="pg-bar">
+  <input id="pg-feedback-input" type="text"
+         placeholder="Tell Claude what to change&hellip;"
+         onkeydown="if (event.key === 'Enter') pgSendFeedback()">
+  <button class="pg-primary" onclick="pgSendFeedback()">Send</button>
+  <button onclick="pg.action('tweak-style')" title="Ask Claude to restyle the page">Tweak style</button>
+  <button onclick="pg.regenerate()" title="Ask Claude to rebuild the page (Claude will confirm first)">Regenerate</button>
+  <button class="pg-finish" onclick="pg.done()" title="End the session">Finish</button>
+</div>
+<script>
+  function pgSendFeedback() {
+    var el = document.getElementById('pg-feedback-input');
+    var text = el.value.replace(/^\s+|\s+$/g, '');
+    if (!text) return;
+    pg.feedback(text);
+    el.value = '';
+  }
+</script>
+
+<!-- PG:SNIPPET -->
+
+</body>
+</html>

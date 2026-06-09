@@ -1,0 +1,73 @@
+# CLAUDE.md
+
+Claude Code plugin **marketplace** shipping one plugin (`playgrounds`) with four
+skills that generate interactive HTML playgrounds served by a tiny local server.
+Browser feedback POSTs back to the server; a blocking watcher wakes Claude per
+message — replacing the classic /playground copy-to-prompt round trip.
+
+## Layout
+
+```
+.claude-plugin/marketplace.json        marketplace manifest (plugin source: ./plugins/playgrounds)
+plugins/playgrounds/
+  .claude-plugin/plugin.json           plugin manifest (bump version here AND in marketplace.json)
+  runtime/
+    PROTOCOL.md                        NORMATIVE wire spec - routes, message schema, limits
+    LOOP.md                            session lifecycle every skill follows at runtime
+    server.js                          zero-dep HTTP server (loopback only, OS-assigned port)
+    watch.js                           blocking watcher: exit 0 = new message(s), 2 = idle timeout, 3 = server dead
+    snippet.html                       browser helper embedded into every generated page
+  skills/<name>/{SKILL.md, template.html}   four skills: interactive-playground, teach-me,
+                                            pr-playground, design-playground
+scripts/smoke-test.js                  full protocol + watcher suite (27 checks)
+scripts/send-message.ps1               simulate a browser message against a running server
+```
+
+## Change policy (the one rule that matters)
+
+`runtime/PROTOCOL.md` is the source of truth. Change the spec **first**, then
+the implementations (`server.js`, `watch.js`, `snippet.html`, templates), then run:
+
+```
+node scripts/smoke-test.js
+```
+
+Must be ALL GREEN before committing. There is no package.json and there are no
+dependencies — keep it that way.
+
+## Hard constraints
+
+- **Node >= 14 compatibility** for everything under `runtime/` and `scripts/`:
+  CommonJS only (`require`), no ESM, no top-level await, no `fetch`, no
+  `node:`-prefixed imports, only built-in modules (`http`, `fs`, `path`, ...).
+- **snippet.html browser JS is ES5-style** (`var`, `function`, XHR) — it must
+  run anywhere, including when the page is opened as a plain `file://`.
+- **Generated pages must stay self-contained**: inline CSS/JS, data-URI images,
+  no external URLs. The snippet's `file://`/dead-server fallback (copy feedback
+  to clipboard) depends on this, and pages may be shared as standalone files.
+- **Server serves nothing path-derived**: only `GET /` (the page) and the four
+  fixed `/api/*` routes. Do not add static file serving; that is a deliberate
+  security boundary (loopback-only bind is the other one).
+- Templates must keep their `<!-- PG:* -->` markers (`PG:SNIPPET`, `PG:CONTENT`,
+  `PG:TITLE`, plus skill-specific ones). Skills replace markers at generation
+  time; `PG:SNIPPET` is what makes a page talk back.
+
+## Editing skills
+
+Each SKILL.md is intentionally thin: frontmatter + "read LOOP.md" + the
+skill-specific bits (template usage, `action` handler table, session summary).
+Shared behavior belongs in `runtime/LOOP.md`, never duplicated into SKILL.mds.
+Behavioral safeguards (confirm-before-regenerate, batching, runaway limits)
+live in LOOP.md + PROTOCOL.md — keep them in sync if you touch either.
+
+## Testing changes locally
+
+- Unit/protocol: `node scripts/smoke-test.js`.
+- Manual loop: start `node plugins/playgrounds/runtime/server.js --dir "<abs>\.playground"`,
+  then `.\scripts\send-message.ps1 -Type feedback -Text "..."`, then run
+  `node plugins/playgrounds/runtime/watch.js --dir "<abs>\.playground" --timeout 10`.
+- The marketplace is typically installed locally via
+  `/plugin marketplace add <this repo path>`; plugin changes need
+  `/reload-plugins` (skill/template edits) to take effect in a session.
+- `.playground/` anywhere (including this repo during testing) is session
+  state: gitignored, safe to delete.
