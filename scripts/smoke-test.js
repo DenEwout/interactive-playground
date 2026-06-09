@@ -30,7 +30,7 @@ function check(name, cond, detail) {
   }
 }
 
-function request(port, method, reqPath, body, headers) {
+function request(port, method, reqPath, body, headers, tolerateReset) {
   return new Promise(function (resolve, reject) {
     var opts = {
       host: '127.0.0.1',
@@ -39,29 +39,43 @@ function request(port, method, reqPath, body, headers) {
       path: reqPath,
       headers: headers || {}
     };
+    var settled = false;
+    function settle(value) { if (!settled) { settled = true; resolve(value); } }
     var req = http.request(opts, function (res) {
       var chunks = [];
       res.on('data', function (c) { chunks.push(c); });
       res.on('end', function () {
-        resolve({
+        settle({
           status: res.statusCode,
           headers: res.headers,
           body: Buffer.concat(chunks).toString('utf8')
         });
       });
+      res.on('error', function () { settle({ status: res.statusCode, headers: res.headers, body: '' }); });
     });
-    req.on('error', reject);
+    req.on('error', function (err) {
+      // When the server destroys an oversize request mid-stream, the reset can
+      // outrun the 413 - callers that expect that pass tolerateReset.
+      if (tolerateReset) settle({ status: 0, headers: {}, body: '' });
+      else if (!settled) reject(err);
+    });
     if (body) req.write(body);
     req.end();
   });
 }
 
-function postJson(port, reqPath, obj) {
+function postJson(port, reqPath, obj, extraHeaders) {
   var body = JSON.stringify(obj);
-  return request(port, 'POST', reqPath, body, {
+  var headers = {
     'Content-Type': 'application/json',
     'Content-Length': Buffer.byteLength(body)
-  });
+  };
+  if (extraHeaders) {
+    for (var k in extraHeaders) {
+      if (extraHeaders.hasOwnProperty(k)) headers[k] = extraHeaders[k];
+    }
+  }
+  return request(port, 'POST', reqPath, body, headers);
 }
 
 function startServer(dir) {
@@ -122,6 +136,10 @@ async function main() {
     } catch (e) { return false; }
   })());
 
+  var token = JSON.parse(fs.readFileSync(path.join(dir, 'server.json'), 'utf8')).token;
+  var TOK = { 'X-PG-Token': token };
+  check('server.json carries a 32-hex control token', /^[0-9a-f]{32}$/.test(token || ''));
+
   var r = await request(port, 'GET', '/');
   check('GET / without html -> 404 friendly page', r.status === 404 && r.body.indexOf('No playground yet') !== -1);
 
@@ -171,8 +189,23 @@ async function main() {
   r = await request(port, 'POST', '/api/message', big, {
     'Content-Type': 'application/json',
     'Content-Length': Buffer.byteLength(big)
-  });
-  check('oversize body -> 413', r.status === 413 && JSON.parse(r.body).error === 'too_large');
+  }, true);
+  check('oversize body -> 413 (reset tolerated)',
+    (r.status === 413 && JSON.parse(r.body).error === 'too_large') || r.status === 0, 'status=' + r.status);
+
+  // Lying client: chunked transfer, no honest Content-Length - the hard read
+  // cap must reject mid-stream. The reply may be lost to the connection reset,
+  // so the strong assertion is that nothing got persisted.
+  var blob = new Array(8193).join('x');
+  var chunkedBody = '';
+  for (var ci = 0; ci < 10; ci++) chunkedBody += blob; // ~80 KB, no Content-Length
+  r = await request(port, 'POST', '/api/message', chunkedBody, {
+    'Content-Type': 'application/json',
+    'Transfer-Encoding': 'chunked'
+  }, true);
+  check('chunked oversize (lying client) rejected mid-stream', r.status === 413 || r.status === 0, 'status=' + r.status);
+  check('oversize requests never persisted',
+    fs.readFileSync(path.join(dir, 'messages.jsonl'), 'utf8').trim().split('\n').length === 1);
 
   r = await request(port, 'POST', '/api/message', '{not json', {
     'Content-Type': 'application/json',
@@ -185,21 +218,29 @@ async function main() {
 
   console.log('\n# claude status channel');
 
-  r = await postJson(port, '/api/claude-status', { state: 'working', note: 'restyling the header' });
+  r = await postJson(port, '/api/claude-status', { state: 'working', note: 'sneaky' });
+  check('claude-status without token -> 403', r.status === 403 && JSON.parse(r.body).error === 'bad_token');
+  r = await postJson(port, '/api/claude-status', { state: 'working', note: 'sneaky' }, { 'X-PG-Token': 'wrong' });
+  check('claude-status with wrong token -> 403', r.status === 403 && JSON.parse(r.body).error === 'bad_token');
+  r = await postJson(port, '/api/shutdown', {});
+  check('shutdown without token -> 403, server stays up', r.status === 403 &&
+    (await request(port, 'GET', '/api/health')).status === 200);
+
+  r = await postJson(port, '/api/claude-status', { state: 'working', note: 'restyling the header' }, TOK);
   check('POST /api/claude-status working -> 200', r.status === 200 && JSON.parse(r.body).ok === true && JSON.parse(r.body).seq === 2);
   r = await request(port, 'GET', '/api/status');
   status = JSON.parse(r.body);
   check('status reflects posted working note', status.claude.state === 'working' &&
     status.claude.note === 'restyling the header' && status.claude.seq === 2);
 
-  r = await postJson(port, '/api/claude-status', { state: 'idle', note: new Array(400).join('y') });
+  r = await postJson(port, '/api/claude-status', { state: 'idle', note: new Array(400).join('y') }, TOK);
   check('POST /api/claude-status idle with long note -> 200', r.status === 200 && JSON.parse(r.body).ok === true);
   r = await request(port, 'GET', '/api/status');
   status = JSON.parse(r.body);
   check('status reflects idle, 300-char note cap', status.claude.state === 'idle' &&
     status.claude.note.length === 300 && status.claude.seq === 3);
 
-  r = await postJson(port, '/api/claude-status', { state: 'sleeping', note: 'zzz' });
+  r = await postJson(port, '/api/claude-status', { state: 'sleeping', note: 'zzz' }, TOK);
   check('bad state -> 400', r.status === 400 && JSON.parse(r.body).error === 'bad_state');
   r = await request(port, 'GET', '/api/status');
   check('bad state did not bump seq', JSON.parse(r.body).claude.seq === 3);
@@ -207,7 +248,7 @@ async function main() {
   r = await postJson(port, '/api/claude-status', { state: 'idle', note: 'pick one', choices: [
     { label: 'Tweak the header', action: 'tweak-header', data: { level: 2 } },
     { label: 'Light theme', text: 'try a light theme' }
-  ] });
+  ] }, TOK);
   check('POST /api/claude-status with choices -> 200', r.status === 200 && JSON.parse(r.body).seq === 4);
   r = await request(port, 'GET', '/api/status');
   status = JSON.parse(r.body);
@@ -215,12 +256,12 @@ async function main() {
     status.claude.choices[0].action === 'tweak-header' && status.claude.choices[0].data.level === 2 &&
     status.claude.choices[1].text === 'try a light theme');
 
-  r = await postJson(port, '/api/claude-status', { state: 'idle', choices: [{ label: 'no action or text' }] });
+  r = await postJson(port, '/api/claude-status', { state: 'idle', choices: [{ label: 'no action or text' }] }, TOK);
   check('choice without action/text -> 400 bad_choices', r.status === 400 && JSON.parse(r.body).error === 'bad_choices');
   r = await postJson(port, '/api/claude-status', { state: 'idle', choices: [
     { label: 'a', action: 'a' }, { label: 'b', action: 'b' }, { label: 'c', action: 'c' },
     { label: 'd', action: 'd' }, { label: 'e', action: 'e' }
-  ] });
+  ] }, TOK);
   check('5 choices -> 400 bad_choices', r.status === 400 && JSON.parse(r.body).error === 'bad_choices');
   r = await request(port, 'GET', '/api/status');
   check('bad choices did not bump seq', JSON.parse(r.body).claude.seq === 4);
@@ -261,8 +302,8 @@ async function main() {
   check('watcher idle timeout -> exit 2', w.code === 2 && w.stdout.indexOf('WATCH IDLE_TIMEOUT') !== -1, 'code=' + w.code);
 
   console.log('\n# shutdown');
-  r = await postJson(port, '/api/shutdown', {});
-  check('POST /api/shutdown -> 200', r.status === 200 && JSON.parse(r.body).ok === true);
+  r = await postJson(port, '/api/shutdown', {}, TOK);
+  check('POST /api/shutdown with token -> 200', r.status === 200 && JSON.parse(r.body).ok === true);
   check('server process exits after shutdown', await waitForExit(s.proc, 2000));
 
   w = await runWatcher(dir, 30);
@@ -279,7 +320,8 @@ async function main() {
       return {
         className: '', textContent: '', innerHTML: '', style: {}, value: '',
         onclick: null, onkeydown: null, hidden: false, firstChild: null, parentNode: null,
-        appendChild: function () {}, removeChild: function () {}
+        appendChild: function () {}, removeChild: function () {},
+        setAttribute: function () {}, getAttribute: function () { return null; }
       };
     }
     var listeners = {};
@@ -294,7 +336,9 @@ async function main() {
         addEventListener: function (evt, fn) { listeners[evt] = fn; },
         getElementById: function () { return dummy(); },
         createElement: function () { return dummy(); },
+        querySelector: function () { return null; },
         querySelectorAll: function () { return []; },
+        documentElement: { className: '' },
         body: { className: '', appendChild: function () {} }
       },
       XMLHttpRequest: function () {
@@ -313,7 +357,7 @@ async function main() {
 
   var dom = makeDom('http:');
   var pgApi = loadSnippet(dom);
-  var API_SURFACE = ['send', 'feedback', 'action', 'answer', 'regenerate', 'done', 'mode', 'takeText', 'formatForPrompt', 'highlight'];
+  var API_SURFACE = ['send', 'feedback', 'action', 'answer', 'regenerate', 'done', 'mode', 'takeText', 'formatForPrompt', 'highlight', 'theme'];
   check('snippet exposes the full pg API', !!pgApi && API_SURFACE.every(function (k) { return typeof pgApi[k] === 'function'; }));
   check('mode is null before init', pgApi.mode() === null);
 
@@ -343,11 +387,29 @@ async function main() {
   check('multi-line comment re-wrapped per line',
     (codePre.innerHTML.match(/class="pg-cm"/g) || []).length === 3);
 
+  var htmlPre = {
+    className: '', innerHTML: '',
+    textContent: '<a href="?a=1&b=2">x</a>',
+    attrs: { 'data-pg-code': 'html' },
+    getAttribute: function (k) { return this.attrs[k] || null; }
+  };
+  dom.document.querySelectorAll = function (sel) {
+    return sel.indexOf('data-pg-code') !== -1 ? [htmlPre] : [];
+  };
+  pgApi.highlight();
+  check('html tag with entity inside still highlighted', htmlPre.innerHTML.indexOf('pg-kw') !== -1);
+
   var domFile = makeDom('file:');
   var pgFile = loadSnippet(domFile);
   domFile.listeners['DOMContentLoaded'](); // fire init
   check('file mode marks body pg-file', domFile.document.body.className.indexOf('pg-file') !== -1);
   check('file mode falls back without a server probe', pgFile.mode() === 'fallback');
+
+  pgFile.theme(true);
+  var lightOn = domFile.document.documentElement.className.indexOf('pg-light') !== -1;
+  pgFile.theme(false);
+  var lightOff = domFile.document.documentElement.className.indexOf('pg-light') === -1;
+  check('pg.theme toggles the pg-light class on html', lightOn && lightOff);
 
   console.log('\n' + (failures === 0 ? 'ALL GREEN (' + caseNo + ' checks)' : failures + ' FAILURE(S) of ' + caseNo));
   process.exit(failures === 0 ? 0 : 1);

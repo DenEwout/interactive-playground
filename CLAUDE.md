@@ -20,7 +20,7 @@ plugins/playgrounds/
     vendor/                            UMD builds (d3) skills may INLINE into pages - never served, never linked
   skills/<name>/{SKILL.md, template.html}   four skills: interactive-playground, teach-me,
                                             pr-playground, design-playground
-scripts/smoke-test.js                  full protocol + watcher + snippet suite (53 checks)
+scripts/smoke-test.js                  full protocol + watcher + snippet suite (61 checks)
 scripts/send-message.js                simulate a browser message against a running server (any OS)
 ```
 

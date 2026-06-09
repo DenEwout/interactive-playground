@@ -48,6 +48,11 @@ absolute path of `<project>/.playground`. Always double-quote both in commands.
    - Mark every code sample as `<pre data-pg-code="js">` (or `html`/`css`) with
      plain escaped text inside - the runtime adds syntax highlighting and line
      numbers. Never hand-roll per-token span coloring.
+   - **Color through the shared variables** (`--bg --panel --border --text
+     --muted --accent --accent-2 --good --bad`): the runtime ships dark and
+     light themes plus a user toggle, and only variable-driven content follows
+     it. Pair any extra colors you introduce with an `html.pg-light { ... }`
+     override; never add your own theme switch.
    - Write the result to `SESSION/playground.html`.
 5. **Print the URL** so the terminal makes it clickable - on its own line,
    nothing else on that line:
@@ -111,8 +116,10 @@ batch (except `done`), POST to `/api/claude-status`:
  ]}
 ```
 
-(via `curl -s -X POST http://127.0.0.1:<port>/api/claude-status -H "Content-Type: application/json" --data "..."`
-or `Invoke-RestMethod`.) Rules:
+(via `curl -s -X POST http://127.0.0.1:<port>/api/claude-status -H "Content-Type: application/json" -H "X-PG-Token: <token>" --data "..."`
+or `Invoke-RestMethod -Headers @{'X-PG-Token'='<token>'} ...` — both `port` and
+`token` come from `SESSION/server.json`; without the token the server replies
+403.) Rules:
 
 - **Always offer 2–4 choices** — concrete next steps that make sense right now.
   An `action` choice comes back to you as an `action` message (handle it even
@@ -131,7 +138,8 @@ changed.
 
 Triggered by a `done` message, the user saying stop, or their choice at a check-in:
 
-1. POST to `http://127.0.0.1:<port>/api/shutdown` (curl or Invoke-RestMethod).
+1. POST to `http://127.0.0.1:<port>/api/shutdown` with the `X-PG-Token` header
+   (token from `SESSION/server.json`; curl or Invoke-RestMethod).
 2. Verify the server pid (from `server.json`) is gone; if still alive after ~2 s,
    kill it (`taskkill /PID <pid> /F` on Windows, `kill <pid>` elsewhere).
 3. Delete `SESSION/server.json`.

@@ -9,6 +9,7 @@
 var http = require('http');
 var fs = require('fs');
 var path = require('path');
+var crypto = require('crypto');
 
 var MAX_BODY_BYTES = 65536;
 var MAX_MESSAGES = 5000;
@@ -61,6 +62,16 @@ function countMessages() {
 
 var lastMessageId = countMessages();
 var recentNonces = []; // LRU of last accepted nonces
+
+// Per-session control token (PROTOCOL.md): authorizes /api/claude-status and
+// /api/shutdown. Lives in server.json, never in the served page.
+var TOKEN = crypto.randomBytes(16).toString('hex');
+
+function checkToken(req, res) {
+  if (req.headers['x-pg-token'] === TOKEN) return true;
+  sendJson(res, 403, { ok: false, error: 'bad_token' });
+  return false;
+}
 
 // Transient Claude->browser status (PROTOCOL.md "Claude status channel").
 // One latest-only object - not a chat log. In-memory: reset on boot, never persisted.
@@ -304,8 +315,10 @@ var server = http.createServer(function (req, res) {
   } else if (req.method === 'POST' && url === '/api/message') {
     handleMessage(req, res);
   } else if (req.method === 'POST' && url === '/api/claude-status') {
+    if (!checkToken(req, res)) return;
     handleClaudeStatus(req, res);
   } else if (req.method === 'POST' && url === '/api/shutdown') {
+    if (!checkToken(req, res)) return;
     sendJson(res, 200, { ok: true });
     setTimeout(function () { process.exit(0); }, 250);
   } else {
@@ -319,7 +332,8 @@ server.listen(0, '127.0.0.1', function () {
     port: port,
     pid: process.pid,
     startedAt: new Date().toISOString(),
-    dir: DIR.replace(/\\/g, '/')
+    dir: DIR.replace(/\\/g, '/'),
+    token: TOKEN
   }, null, 2) + '\n');
   process.stdout.write('PLAYGROUND READY http://127.0.0.1:' + port + '/\n');
 });

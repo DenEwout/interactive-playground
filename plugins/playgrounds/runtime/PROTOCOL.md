@@ -15,7 +15,7 @@ By convention this is `<project>/.playground/` (gitignored):
 | `playground.html` | Claude (Write/Edit) | The page. Fully self-contained (inline CSS/JS, data URIs). |
 | `messages.jsonl` | server (append-only) | One JSON object per line, server-assigned `id`. |
 | `cursor` | watcher | Highest message `id` already delivered to Claude (plain integer). |
-| `server.json` | server | `{port, pid, startedAt, dir}` — written after listen, used for discovery and staleness checks. |
+| `server.json` | server | `{port, pid, startedAt, dir, token}` — written after listen, used for discovery and staleness checks. `token` (32 hex chars, fresh per boot) authorizes the control routes. |
 | `lesson.json` | Claude (teach-me only) | Lesson plan state. |
 
 ## Server
@@ -38,9 +38,18 @@ Start: `node server.js --dir <abs path>`
 | `GET /api/status` | `200 {"ok":true,"htmlVersion":<mtimeMs of playground.html, 0 if absent>,"lastMessageId":<int>,"claude":<Claude status object, see below>}`. `htmlVersion` is cached and refreshed via `fs.watch` on the session dir (stat-per-request only if `fs.watch` is unavailable). |
 | `GET /api/health` | `200 {"ok":true,"app":"playgrounds","protocol":1,"pid":<int>,"port":<int>,"dir":"<session dir, forward slashes>"}` |
 | `POST /api/message` | See below. |
-| `POST /api/claude-status` | See below. Claude→browser progress channel. |
-| `POST /api/shutdown` | `200 {"ok":true}`, then `process.exit(0)` after ~250 ms. |
+| `POST /api/claude-status` | See below. Claude→browser progress channel. **Control route: requires `X-PG-Token`.** |
+| `POST /api/shutdown` | `200 {"ok":true}`, then `process.exit(0)` after ~250 ms. **Control route: requires `X-PG-Token`.** |
 | anything else | `404 {"ok":false,"error":"not_found"}` |
+
+**Control-route authorization**: the two control routes require an `X-PG-Token`
+header equal to the `token` in `server.json`; anything else →
+`403 {"ok":false,"error":"bad_token"}`, evaluated before the body is read.
+Rationale: loopback-only binding still admits every local process — the token
+limits session control (shutdown, fake Claude notes/choices) to whoever can
+read the session dir. The token must never be embedded in the page: the
+browser only uses `GET /api/status` and `POST /api/message`, which stay
+token-free.
 
 No other filesystem path is ever served, and no served path is derived from the
 request URL — path traversal is eliminated by construction.
@@ -198,9 +207,23 @@ history, no transcript. Top to bottom:
    primarily by clicking.
 
 Rendering is driven by `claude.seq` on every poll: on change, re-render strip,
-note card and chips from the **current** object only. The very first status
-after a page load renders silently (no transition animations) so live reloads
-do not replay celebrations.
+note card and chips from the **current** object only. While `working`, a
+non-empty `note` renders in the full-width note card as well as the header
+label, so progress stays readable. The very first status after a page load
+renders silently (no transition animations) so live reloads do not replay
+celebrations.
+
+Additional sidebar contract:
+
+- **Graceful ending**: after the page sends a `done` message, the snippet stops
+  polling and renders a calm "session ended" state (choices cleared, amend
+  disabled) — it must NOT degrade into the dead-server warning, because the
+  server exiting is the expected outcome of `done`.
+- **Accessibility**: the note card carries `role="status"` and
+  `aria-live="polite"`; the decorative strip and dot are `aria-hidden="true"`.
+- **Responsive**: below 760 px the sidebar docks off-canvas and a fixed edge
+  tab toggles it (`pg-open` class); body padding collapses so content gets the
+  full width.
 
 - **File mode hides all Claude interaction**: when the page is opened via
   `file:`, the sidebar is never built, and the snippet adds class `pg-file` to
@@ -214,11 +237,21 @@ do not replay celebrations.
   hidden, with an immediate poll on return to visibility); when `htmlVersion`
   changes, save scroll position and in-progress input values to
   `sessionStorage`, `location.reload()`, restore on load.
-- Shared base styles: the snippet declares the default palette
+- Shared base styles: the snippet declares the palette
   (`--bg --panel --border --text --muted --accent --accent-2 --good --bad`) and
   `* { box-sizing: border-box }` on the `html` selector — templates do not
   repeat them. Because `html` has lower specificity than `:root`, a page (or a
-  restyle edit) overrides the palette with a plain `:root { ... }` block.
+  restyle edit) overrides the palette with a plain `:root { ... }` block — such
+  a page opts out of theming.
+- **Themes**: two paired palettes ship in the snippet — warm dark (default) and
+  warm light, switched by toggling class `pg-light` on `<html>`. A toggle
+  button lives in the sidebar head (or floats top-right in file mode, where
+  there is no sidebar — theming is content chrome, not Claude interaction).
+  Choice persists in `localStorage` key `pg-theme` (`"light"`/`"dark"`); with
+  no stored choice, `prefers-color-scheme` decides. `pg.theme(light)` switches
+  programmatically. Skill content must color via the shared variables so both
+  themes work; templates may pair their extra variables (e.g. diff colors)
+  with `html.pg-light { ... }` overrides.
 - `pg.takeText(id)` — utility: returns the trimmed value of the input with that
   id and clears it (`''` when missing/empty).
 - Code blocks: at load (every mode, including `file:`) the snippet enhances each
@@ -247,8 +280,9 @@ Inline a library at most once per page, and only when actually used.
 
 ## Limits & safeguards (summary)
 
-- Loopback-only bind; `/api/shutdown` (and the unauthenticated
-  `/api/claude-status`) are acceptable solely because of it.
+- Loopback-only bind; the control routes additionally require the per-session
+  `X-PG-Token` (see Routes), so other local processes cannot shut sessions
+  down or spoof Claude notes/choices.
 - 64 KiB body cap, 5000 messages/session cap, 20-nonce dedup LRU, 300-char
   Claude status note cap (status is in-memory only, never persisted).
 - Watcher idle timeout (default 600 s) plus a 30-watch-cycle check-in rule in
