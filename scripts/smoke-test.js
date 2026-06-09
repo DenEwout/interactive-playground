@@ -133,6 +133,10 @@ async function main() {
   r = await request(port, 'GET', '/api/status');
   var status = JSON.parse(r.body);
   check('GET /api/status', r.status === 200 && status.ok === true && status.htmlVersion > 0 && status.lastMessageId === 0);
+  check('status starts with idle claude status', status.claude &&
+    status.claude.state === 'idle' && status.claude.note === '' &&
+    Array.isArray(status.claude.choices) && status.claude.choices.length === 0 &&
+    status.claude.seq === 0 && status.claude.ts === null);
 
   r = await request(port, 'GET', '/api/health');
   var health = JSON.parse(r.body);
@@ -151,9 +155,17 @@ async function main() {
     return lines.length === 1 && m.id === 1 && m.type === 'feedback' && typeof m.ts === 'string';
   })());
 
+  r = await request(port, 'GET', '/api/status');
+  status = JSON.parse(r.body);
+  check('accepted message auto-sets claude status to working', status.claude &&
+    status.claude.state === 'working' && status.claude.note === '' &&
+    status.claude.seq === 1 && typeof status.claude.ts === 'string');
+
   r = await postJson(port, '/api/message', { type: 'feedback', text: 'make it blue', nonce: 'nonce-1' });
   check('duplicate nonce deduped', r.status === 200 && JSON.parse(r.body).deduped === true);
   check('dedup did not persist', fs.readFileSync(path.join(dir, 'messages.jsonl'), 'utf8').trim().split('\n').length === 1);
+  r = await request(port, 'GET', '/api/status');
+  check('deduped message did not bump claude seq', JSON.parse(r.body).claude.seq === 1);
 
   var big = JSON.stringify({ type: 'feedback', text: new Array(70000).join('x'), nonce: 'nonce-big' });
   r = await request(port, 'POST', '/api/message', big, {
@@ -171,6 +183,57 @@ async function main() {
   r = await postJson(port, '/api/message', { type: 'hack', nonce: 'nonce-2' });
   check('unknown type -> 400', r.status === 400 && JSON.parse(r.body).error === 'bad_type');
 
+  console.log('\n# claude status channel');
+
+  r = await postJson(port, '/api/claude-status', { state: 'working', note: 'restyling the header' });
+  check('POST /api/claude-status working -> 200', r.status === 200 && JSON.parse(r.body).ok === true && JSON.parse(r.body).seq === 2);
+  r = await request(port, 'GET', '/api/status');
+  status = JSON.parse(r.body);
+  check('status reflects posted working note', status.claude.state === 'working' &&
+    status.claude.note === 'restyling the header' && status.claude.seq === 2);
+
+  r = await postJson(port, '/api/claude-status', { state: 'idle', note: new Array(400).join('y') });
+  check('POST /api/claude-status idle with long note -> 200', r.status === 200 && JSON.parse(r.body).ok === true);
+  r = await request(port, 'GET', '/api/status');
+  status = JSON.parse(r.body);
+  check('status reflects idle, 300-char note cap', status.claude.state === 'idle' &&
+    status.claude.note.length === 300 && status.claude.seq === 3);
+
+  r = await postJson(port, '/api/claude-status', { state: 'sleeping', note: 'zzz' });
+  check('bad state -> 400', r.status === 400 && JSON.parse(r.body).error === 'bad_state');
+  r = await request(port, 'GET', '/api/status');
+  check('bad state did not bump seq', JSON.parse(r.body).claude.seq === 3);
+
+  r = await postJson(port, '/api/claude-status', { state: 'idle', note: 'pick one', choices: [
+    { label: 'Tweak the header', action: 'tweak-header', data: { level: 2 } },
+    { label: 'Light theme', text: 'try a light theme' }
+  ] });
+  check('POST /api/claude-status with choices -> 200', r.status === 200 && JSON.parse(r.body).seq === 4);
+  r = await request(port, 'GET', '/api/status');
+  status = JSON.parse(r.body);
+  check('status carries the choices', status.claude.choices.length === 2 &&
+    status.claude.choices[0].action === 'tweak-header' && status.claude.choices[0].data.level === 2 &&
+    status.claude.choices[1].text === 'try a light theme');
+
+  r = await postJson(port, '/api/claude-status', { state: 'idle', choices: [{ label: 'no action or text' }] });
+  check('choice without action/text -> 400 bad_choices', r.status === 400 && JSON.parse(r.body).error === 'bad_choices');
+  r = await postJson(port, '/api/claude-status', { state: 'idle', choices: [
+    { label: 'a', action: 'a' }, { label: 'b', action: 'b' }, { label: 'c', action: 'c' },
+    { label: 'd', action: 'd' }, { label: 'e', action: 'e' }
+  ] });
+  check('5 choices -> 400 bad_choices', r.status === 400 && JSON.parse(r.body).error === 'bad_choices');
+  r = await request(port, 'GET', '/api/status');
+  check('bad choices did not bump seq', JSON.parse(r.body).claude.seq === 4);
+
+  r = await postJson(port, '/api/message', { type: 'action', data: { action: 'tweak-header' }, nonce: 'nonce-choice' });
+  check('choice click accepted as message', r.status === 200 && JSON.parse(r.body).id === 2);
+  r = await request(port, 'GET', '/api/status');
+  status = JSON.parse(r.body);
+  check('accepted message clears choices and flips working', status.claude.state === 'working' &&
+    status.claude.choices.length === 0 && status.claude.seq === 5);
+
+  check('claude status never persisted', fs.readFileSync(path.join(dir, 'messages.jsonl'), 'utf8').trim().split('\n').length === 2);
+
   r = await request(port, 'GET', '/../server.json');
   check('traversal /../server.json -> 404', r.status === 404 && r.body.indexOf('"port"') === -1);
   r = await request(port, 'GET', '/%2e%2e/server.json');
@@ -180,10 +243,11 @@ async function main() {
 
   console.log('\n# watcher: delivery, timeout, dead server');
 
-  // The happy-path message (id 1) was never delivered: the watcher must catch up on backlog immediately.
+  // Messages 1-2 were never delivered: the watcher must catch up on backlog immediately.
   var w = await runWatcher(dir, 30);
-  check('watcher delivers backlog and exits 0', w.code === 0 && w.stdout.indexOf('make it blue') !== -1, 'code=' + w.code);
-  check('cursor advanced to 1', fs.readFileSync(path.join(dir, 'cursor'), 'utf8').trim() === '1');
+  check('watcher delivers backlog and exits 0', w.code === 0 &&
+    w.stdout.indexOf('make it blue') !== -1 && w.stdout.indexOf('"tweak-header"') !== -1, 'code=' + w.code);
+  check('cursor advanced to 2', fs.readFileSync(path.join(dir, 'cursor'), 'utf8').trim() === '2');
 
   var watcherPromise = runWatcher(dir, 30);
   await sleep(700); // watcher is polling now
@@ -191,7 +255,7 @@ async function main() {
   w = await watcherPromise;
   check('watcher exits 0 on live message', w.code === 0, 'code=' + w.code);
   check('watcher prints the message', w.stdout.indexOf('"next-lesson"') !== -1);
-  check('cursor advanced to 2', fs.readFileSync(path.join(dir, 'cursor'), 'utf8').trim() === '2');
+  check('cursor advanced to 3', fs.readFileSync(path.join(dir, 'cursor'), 'utf8').trim() === '3');
 
   w = await runWatcher(dir, 2);
   check('watcher idle timeout -> exit 2', w.code === 2 && w.stdout.indexOf('WATCH IDLE_TIMEOUT') !== -1, 'code=' + w.code);
@@ -203,6 +267,87 @@ async function main() {
 
   w = await runWatcher(dir, 30);
   check('watcher detects dead server -> exit 3', w.code === 3 && w.stdout.indexOf('WATCH SERVER_DEAD') !== -1, 'code=' + w.code);
+
+  console.log('\n# snippet: browser helper logic (DOM stub)');
+
+  var snippetHtml = fs.readFileSync(path.join(RUNTIME, 'snippet.html'), 'utf8');
+  var snippetJs = (snippetHtml.match(/<script>([\s\S]*?)<\/script>/) || [])[1];
+  check('snippet script block found', !!snippetJs);
+
+  function makeDom(protocol) {
+    function dummy() {
+      return {
+        className: '', textContent: '', innerHTML: '', style: {}, value: '',
+        onclick: null, onkeydown: null, hidden: false, firstChild: null, parentNode: null,
+        appendChild: function () {}, removeChild: function () {}
+      };
+    }
+    var listeners = {};
+    return {
+      listeners: listeners,
+      window: {},
+      location: { protocol: protocol },
+      navigator: {},
+      document: {
+        readyState: 'loading', // init only runs when we fire DOMContentLoaded
+        hidden: false,
+        addEventListener: function (evt, fn) { listeners[evt] = fn; },
+        getElementById: function () { return dummy(); },
+        createElement: function () { return dummy(); },
+        querySelectorAll: function () { return []; },
+        body: { className: '', appendChild: function () {} }
+      },
+      XMLHttpRequest: function () {
+        this.open = function () {};
+        this.setRequestHeader = function () {};
+        this.send = function () {}; // never completes: mode detection stays pending
+      }
+    };
+  }
+
+  function loadSnippet(dom) {
+    new Function('document', 'window', 'location', 'navigator', 'XMLHttpRequest', snippetJs)(
+      dom.document, dom.window, dom.location, dom.navigator, dom.XMLHttpRequest);
+    return dom.window.pg;
+  }
+
+  var dom = makeDom('http:');
+  var pgApi = loadSnippet(dom);
+  var API_SURFACE = ['send', 'feedback', 'action', 'answer', 'regenerate', 'done', 'mode', 'takeText', 'formatForPrompt', 'highlight'];
+  check('snippet exposes the full pg API', !!pgApi && API_SURFACE.every(function (k) { return typeof pgApi[k] === 'function'; }));
+  check('mode is null before init', pgApi.mode() === null);
+
+  var block = pgApi.formatForPrompt({ type: 'feedback', text: 'hi there', target: 'w1', data: { a: 1 } });
+  check('formatForPrompt builds the paste block', block.indexOf('[playground feedback]') === 0 &&
+    block.indexOf('type: feedback') !== -1 && block.indexOf('text: hi there') !== -1 &&
+    block.indexOf('target: w1') !== -1 && block.indexOf('"a":1') !== -1);
+
+  var field = { value: '  trim me  ' };
+  dom.document.getElementById = function (id) { return id === 'amend' ? field : null; };
+  check('takeText trims and clears the field', pgApi.takeText('amend') === 'trim me' &&
+    field.value === '' && pgApi.takeText('missing') === '');
+
+  var codePre = {
+    className: '', innerHTML: '',
+    textContent: 'var x = 1; // one\n/* two\n   lines */ let s = "hi";',
+    attrs: { 'data-pg-code': 'js' },
+    getAttribute: function (k) { return this.attrs[k] || null; }
+  };
+  dom.document.querySelectorAll = function (sel) {
+    return sel.indexOf('data-pg-code') !== -1 ? [codePre] : [];
+  };
+  pgApi.highlight();
+  check('highlight tokenizes and numbers lines', codePre.className.indexOf('pg-code') !== -1 &&
+    codePre.innerHTML.indexOf('pg-kw') !== -1 && codePre.innerHTML.indexOf('pg-cm') !== -1 &&
+    codePre.innerHTML.indexOf('pg-str') !== -1 && codePre.innerHTML.indexOf('>3</span>') !== -1);
+  check('multi-line comment re-wrapped per line',
+    (codePre.innerHTML.match(/class="pg-cm"/g) || []).length === 3);
+
+  var domFile = makeDom('file:');
+  var pgFile = loadSnippet(domFile);
+  domFile.listeners['DOMContentLoaded'](); // fire init
+  check('file mode marks body pg-file', domFile.document.body.className.indexOf('pg-file') !== -1);
+  check('file mode falls back without a server probe', pgFile.mode() === 'fallback');
 
   console.log('\n' + (failures === 0 ? 'ALL GREEN (' + caseNo + ' checks)' : failures + ' FAILURE(S) of ' + caseNo));
   process.exit(failures === 0 ? 0 : 1);

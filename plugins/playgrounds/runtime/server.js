@@ -13,7 +13,12 @@ var path = require('path');
 var MAX_BODY_BYTES = 65536;
 var MAX_MESSAGES = 5000;
 var NONCE_LRU_SIZE = 20;
+var MAX_NOTE_CHARS = 300;
+var MAX_CHOICES = 4;
+var MAX_CHOICE_LABEL_CHARS = 60;
+var MAX_CHOICE_ACTION_CHARS = 50;
 var VALID_TYPES = ['feedback', 'action', 'answer', 'regenerate', 'done'];
+var VALID_CLAUDE_STATES = ['working', 'idle'];
 
 function parseArgs(argv) {
   var args = { dir: null };
@@ -57,6 +62,44 @@ function countMessages() {
 var lastMessageId = countMessages();
 var recentNonces = []; // LRU of last accepted nonces
 
+// Transient Claude->browser status (PROTOCOL.md "Claude status channel").
+// One latest-only object - not a chat log. In-memory: reset on boot, never persisted.
+var claudeStatus = { state: 'idle', note: '', choices: [], seq: 0, ts: null };
+
+// Returns the sanitized choices array, or null when the shape is invalid.
+function sanitizeChoices(choices) {
+  if (choices === undefined || choices === null) return [];
+  if (!Array.isArray(choices) || choices.length > MAX_CHOICES) return null;
+  var out = [];
+  for (var i = 0; i < choices.length; i++) {
+    var c = choices[i];
+    if (!c || typeof c !== 'object' || typeof c.label !== 'string') return null;
+    var hasAction = typeof c.action === 'string';
+    var hasText = typeof c.text === 'string';
+    if (hasAction === hasText) return null; // exactly one of action | text
+    if (c.data !== undefined && (typeof c.data !== 'object' || c.data === null || Array.isArray(c.data))) return null;
+    var clean = { label: c.label.slice(0, MAX_CHOICE_LABEL_CHARS) };
+    if (hasAction) {
+      clean.action = c.action.slice(0, MAX_CHOICE_ACTION_CHARS);
+      if (c.data !== undefined) clean.data = c.data;
+    } else {
+      clean.text = c.text.slice(0, MAX_NOTE_CHARS);
+    }
+    out.push(clean);
+  }
+  return out;
+}
+
+function setClaudeStatus(state, note, choices) {
+  claudeStatus = {
+    state: state,
+    note: typeof note === 'string' ? note.slice(0, MAX_NOTE_CHARS) : '',
+    choices: choices || [],
+    seq: claudeStatus.seq + 1,
+    ts: new Date().toISOString()
+  };
+}
+
 function sendJson(res, status, obj) {
   var body = JSON.stringify(obj);
   res.writeHead(status, {
@@ -97,7 +140,7 @@ function serveHtml(res) {
   });
 }
 
-function htmlVersion() {
+function statHtmlVersion() {
   try {
     return fs.statSync(HTML_PATH).mtimeMs;
   } catch (e) {
@@ -105,7 +148,52 @@ function htmlVersion() {
   }
 }
 
-function handleMessage(req, res) {
+// /api/status is polled once a second per tab: cache the mtime and refresh it
+// from fs.watch instead of stat-ing on every request (PROTOCOL.md).
+var cachedHtmlVersion = statHtmlVersion();
+var htmlWatchOk = false;
+try {
+  fs.watch(DIR, function (evt, name) {
+    if (!name || name.toString() === 'playground.html') {
+      fs.stat(HTML_PATH, function (err, st) {
+        cachedHtmlVersion = (err || !st) ? 0 : st.mtimeMs;
+      });
+    }
+  });
+  htmlWatchOk = true;
+} catch (e) { /* fs.watch unavailable on this platform: stat per request */ }
+
+function htmlVersion() {
+  return htmlWatchOk ? cachedHtmlVersion : statHtmlVersion();
+}
+
+// Appends are async but serialized through this queue so file order always
+// matches id order - the watcher's cursor depends on that (PROTOCOL.md).
+var appendQueue = [];
+var appending = false;
+
+function enqueueAppend(line, cb) {
+  appendQueue.push({ line: line, cb: cb });
+  drainAppends();
+}
+
+function drainAppends() {
+  if (appending || appendQueue.length === 0) return;
+  appending = true;
+  var batch = appendQueue.splice(0, appendQueue.length);
+  var data = '';
+  for (var i = 0; i < batch.length; i++) data += batch[i].line + '\n';
+  fs.appendFile(MESSAGES_PATH, data, function (err) {
+    appending = false;
+    for (var j = 0; j < batch.length; j++) batch[j].cb(err);
+    drainAppends();
+  });
+}
+
+// Reads a JSON request body, enforcing the 64 KiB cap (declared length AND a
+// hard read cap, against lying headers). Replies 413/400 itself; calls
+// onObject(parsed) only on success.
+function readJsonBody(req, res, onObject) {
   var declared = parseInt(req.headers['content-length'] || '0', 10);
   if (declared > MAX_BODY_BYTES) {
     sendJson(res, 413, { ok: false, error: 'too_large' });
@@ -120,7 +208,7 @@ function handleMessage(req, res) {
   req.on('data', function (chunk) {
     if (rejected) return;
     received += chunk.length;
-    if (received > MAX_BODY_BYTES) { // hard cap, against lying headers
+    if (received > MAX_BODY_BYTES) {
       rejected = true;
       sendJson(res, 413, { ok: false, error: 'too_large' });
       req.destroy();
@@ -131,13 +219,19 @@ function handleMessage(req, res) {
 
   req.on('end', function () {
     if (rejected) return;
-    var msg;
+    var obj;
     try {
-      msg = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+      obj = JSON.parse(Buffer.concat(chunks).toString('utf8'));
     } catch (e) {
       sendJson(res, 400, { ok: false, error: 'bad_json' });
       return;
     }
+    onObject(obj);
+  });
+}
+
+function handleMessage(req, res) {
+  readJsonBody(req, res, function (msg) {
     if (!msg || typeof msg !== 'object' || VALID_TYPES.indexOf(msg.type) === -1) {
       sendJson(res, 400, { ok: false, error: 'bad_type' });
       return;
@@ -161,9 +255,33 @@ function handleMessage(req, res) {
     msg.ts = new Date().toISOString();
 
     var line = JSON.stringify(msg);
-    fs.appendFileSync(MESSAGES_PATH, line + '\n');
-    process.stdout.write(line + '\n');
-    sendJson(res, 200, { ok: true, id: msg.id });
+    enqueueAppend(line, function (err) {
+      if (err) {
+        sendJson(res, 500, { ok: false, error: 'write_failed' });
+        return;
+      }
+      process.stdout.write(line + '\n');
+      // The browser shows its progress indicator right away; Claude posts idle
+      // via /api/claude-status when it finishes the batch.
+      setClaudeStatus('working', '');
+      sendJson(res, 200, { ok: true, id: msg.id });
+    });
+  });
+}
+
+function handleClaudeStatus(req, res) {
+  readJsonBody(req, res, function (body) {
+    if (!body || typeof body !== 'object' || VALID_CLAUDE_STATES.indexOf(body.state) === -1) {
+      sendJson(res, 400, { ok: false, error: 'bad_state' });
+      return;
+    }
+    var choices = sanitizeChoices(body.choices);
+    if (choices === null) {
+      sendJson(res, 400, { ok: false, error: 'bad_choices' });
+      return;
+    }
+    setClaudeStatus(body.state, body.note, choices);
+    sendJson(res, 200, { ok: true, seq: claudeStatus.seq });
   });
 }
 
@@ -173,7 +291,7 @@ var server = http.createServer(function (req, res) {
   if (req.method === 'GET' && url === '/') {
     serveHtml(res);
   } else if (req.method === 'GET' && url === '/api/status') {
-    sendJson(res, 200, { ok: true, htmlVersion: htmlVersion(), lastMessageId: lastMessageId });
+    sendJson(res, 200, { ok: true, htmlVersion: htmlVersion(), lastMessageId: lastMessageId, claude: claudeStatus });
   } else if (req.method === 'GET' && url === '/api/health') {
     sendJson(res, 200, {
       ok: true,
@@ -185,6 +303,8 @@ var server = http.createServer(function (req, res) {
     });
   } else if (req.method === 'POST' && url === '/api/message') {
     handleMessage(req, res);
+  } else if (req.method === 'POST' && url === '/api/claude-status') {
+    handleClaudeStatus(req, res);
   } else if (req.method === 'POST' && url === '/api/shutdown') {
     sendJson(res, 200, { ok: true });
     setTimeout(function () { process.exit(0); }, 250);

@@ -18,10 +18,12 @@ lifecycle exactly. This file only adds what is specific to this skill.
 - Template: `${CLAUDE_PLUGIN_ROOT}/skills/interactive-playground/template.html`.
 - Put your generated content inside `<main id="pg-content">`, replacing the
   `<!-- PG:CONTENT -->` marker. Set the `<!-- PG:TITLE -->` marker to a short title.
-- The template already provides the feedback bar (free-text input, Regenerate,
-  Finish) and the `<!-- PG:SNIPPET -->` marker for the runtime. Keep them intact.
+- The template already provides the `#pg-actions` buttons (Tweak style,
+  Regenerate, Finish - the runtime sidebar adopts them) and the
+  `<!-- PG:SNIPPET -->` marker for the runtime. Keep them intact.
 - Make the content genuinely interactive where it helps (sliders, toggles,
-  editable fields, live previews) - plain inline JS, no external libraries.
+  editable fields, live previews) - plain inline JS. Enrich visually per
+  LOOP.md: inline SVG/canvas drawings, vendored d3/mermaid when they earn it.
 - Wire any custom buttons you add through `pg.action('<name>', {...})` and
   document them in your handler table below as you go.
 
@@ -32,8 +34,8 @@ lifecycle exactly. This file only adds what is specific to this skill.
 | `tweak-style` | Restyle the content area (colors, spacing, typography) without changing functionality. |
 | anything you wired yourself | Do what the button label promised, as a bounded edit. |
 
-`feedback` messages: targeted edits to `#pg-content` only - never touch the
-feedback bar or the runtime block.
+`feedback` messages: targeted edits to `#pg-content` only - never touch
+`#pg-actions` or the runtime block.
 
 ## Session summary
 

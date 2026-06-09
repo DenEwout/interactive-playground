@@ -31,6 +31,23 @@ absolute path of `<project>/.playground`. Always double-quote both in commands.
      inline CSS/JS only, images as data URIs, no external URLs. Never embed
      secrets, tokens, or environment values - the page travels over plain
      loopback HTTP and the file may be shared standalone.
+   - Put the `data-pg-claude` attribute on every control you generate whose
+     sole purpose is talking to Claude (anything wired to `pg.*`) outside the
+     template's `#pg-actions` container. When the page is opened as a plain
+     `file://`, the runtime hides `#pg-actions` and all `[data-pg-claude]`
+     elements so the standalone file shows content only. (The runtime sidebar
+     provides the free-text input and adopts the `#pg-actions` buttons - never
+     add your own chat box or feedback bar.)
+   - **Communicate visually, optimize for engagement.** Prefer showing over
+     telling: hand-rolled inline SVG or canvas drawings cost nothing - use them
+     freely for diagrams, timelines, comparisons. For data-driven charts inline
+     `RUNTIME/vendor/d3.v7.min.js` (insert the file's contents as a `<script>`
+     body, at most once per page - never a URL). Make interactions immediately
+     rewarding: visible state changes on every click, progress that fills,
+     results that animate in.
+   - Mark every code sample as `<pre data-pg-code="js">` (or `html`/`css`) with
+     plain escaped text inside - the runtime adds syntax highlighting and line
+     numbers. Never hand-roll per-token span coloring.
    - Write the result to `SESSION/playground.html`.
 5. **Print the URL** so the terminal makes it clickable - on its own line,
    nothing else on that line:
@@ -78,8 +95,37 @@ other messages in the session summary and then finish (section 4).
 | `regenerate` | **Safeguard - never regenerate silently.** Ask first (AskUserQuestion): "Regenerate the whole playground?" with options *Regenerate* / *Just tweak instead* / *Cancel*. Only on *Regenerate*: Write a fresh page (template + snippet again). This rule also applies when YOU judge that a `feedback` message really needs a structural rewrite - ask the same question first. |
 | `done` | Finish the session (section 4). |
 
-After handling a batch (except `done`): restart the watcher, end your turn with
-a one-line note of what you changed.
+**Choices back to the browser**: the page has a Claude sidebar — a working
+strip, your latest note, and tappable next-step **choices**. It is deliberately
+not a chat: every post replaces the previous one, and the user steers primarily
+by *clicking*, not typing. The server flips the indicator to `working`
+automatically the moment a message arrives; you turn it off. After handling a
+batch (except `done`), POST to `/api/claude-status`:
+
+```json
+{"state": "idle",
+ "note": "<one line: what you changed>",
+ "choices": [
+   {"label": "Make the header bolder", "action": "amend-header"},
+   {"label": "Try a light variant", "text": "show me a light-theme variant"}
+ ]}
+```
+
+(via `curl -s -X POST http://127.0.0.1:<port>/api/claude-status -H "Content-Type: application/json" --data "..."`
+or `Invoke-RestMethod`.) Rules:
+
+- **Always offer 2–4 choices** — concrete next steps that make sense right now.
+  An `action` choice comes back to you as an `action` message (handle it even
+  if you invented the action name on the spot — you wrote it, you own it); a
+  `text` choice comes back as plain `feedback`.
+- Stay within the field caps defined in PROTOCOL.md (the server truncates or
+  rejects; PROTOCOL.md is the single source for the numbers).
+- During long work (>~15 s, e.g. a regenerate) post intermediate
+  `{"state":"working","note":"..."}` updates so the strip says what you are doing.
+
+After handling a batch (except `done`): post the idle status with fresh choices
+as above, restart the watcher, end your turn with a one-line note of what you
+changed.
 
 ## 4. Session end
 
@@ -91,7 +137,8 @@ Triggered by a `done` message, the user saying stop, or their choice at a check-
 3. Delete `SESSION/server.json`.
 4. Give the skill's **session summary** (each skill defines what that is).
    Mention that `SESSION/playground.html` still works standalone: opened as a
-   file, its buttons copy feedback to the clipboard for pasting into Claude Code.
+   file, all Claude controls are hidden and the page is a pure content artifact,
+   ready to share.
 
 ## 5. Notes
 

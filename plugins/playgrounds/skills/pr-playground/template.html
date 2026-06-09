@@ -5,13 +5,10 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title><!-- PG:TITLE --></title>
 <style>
+  /* palette + box-sizing come from the embedded runtime; only diff colors are local */
   :root {
-    --bg: #0f1115; --panel: #171a21; --border: #2a2f3a;
-    --text: #e8eaf0; --muted: #9aa3b2; --accent: #4f8cff;
-    --good: #34d399; --bad: #f87171;
     --add-bg: #0d2818; --add-fg: #7ee2a8; --del-bg: #2d1215; --del-fg: #f1959b;
   }
-  * { box-sizing: border-box; }
   body {
     margin: 0; background: var(--bg); color: var(--text);
     font: 14px/1.6 system-ui, -apple-system, "Segoe UI", sans-serif;
@@ -38,24 +35,21 @@
   #pg-main { flex: 1; min-width: 0; padding: 20px 24px 120px; }
   #pg-header { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 16px; }
   #pg-header h1 { font-size: 19px; margin: 0; flex: 1; min-width: 200px; }
-  #pg-header button {
-    border: 1px solid var(--border); border-radius: 8px; padding: 9px 14px;
-    font: inherit; cursor: pointer; background: var(--panel); color: var(--text);
-  }
-  #pg-header .pg-approve { border-color: var(--good); color: var(--good); }
-  #pg-header .pg-reject { border-color: var(--bad); color: var(--bad); }
+  /* verdict buttons keep their colors once the sidebar adopts them */
+  button.pg-approve { border-color: var(--good) !important; color: var(--good) !important; }
+  button.pg-reject { border-color: var(--bad) !important; color: var(--bad) !important; }
 
   /* Diff pattern - replicate per file/hunk:
      <section class="pg-file" id="file-src-foo-ts">
        <h3 class="pg-file-name">src/foo.ts</h3>
        <div class="pg-hunk" id="hunk-src-foo-ts-1">
          <div class="pg-hunk-header">@@ -10,6 +10,8 @@
-           <button class="pg-comment-toggle" onclick="pgToggleComment('hunk-src-foo-ts-1')">&#128172; Comment</button>
+           <button class="pg-comment-toggle" data-pg-claude onclick="pgToggleComment('hunk-src-foo-ts-1')">&#128172; Comment</button>
          </div>
          <pre class="pg-diff"><span class="ctx"> unchanged</span>
 <span class="del">-removed</span>
 <span class="add">+added</span></pre>
-         <div class="pg-comment-box" hidden>
+         <div class="pg-comment-box" data-pg-claude hidden>
            <textarea rows="2" placeholder="Comment on this hunk..."></textarea>
            <button onclick="pgSendComment('hunk-src-foo-ts-1','src/foo.ts','@@ -10,6 +10,8 @@')">Send</button>
          </div>
@@ -115,6 +109,10 @@
 <div id="pg-main">
   <div id="pg-header">
     <h1><!-- PG:TITLE --></h1>
+  </div>
+
+  <!-- Skill actions: the runtime sidebar adopts these buttons (hidden in file mode). -->
+  <div id="pg-actions" hidden>
     <button class="pg-approve" onclick="pg.done({verdict: 'approve'})">&#10003; Approve</button>
     <button class="pg-reject" onclick="pg.done({verdict: 'request-changes'})">Request changes</button>
   </div>

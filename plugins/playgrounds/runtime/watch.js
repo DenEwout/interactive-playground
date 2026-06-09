@@ -47,15 +47,38 @@ function readCursor() {
   }
 }
 
+// Incremental reader (PROTOCOL.md): only bytes appended since the last poll
+// are read and parsed; an idle poll costs one stat. A trailing line without
+// its newline yet is buffered in `partial` until the rest arrives.
+var fileOffset = 0;
+var partial = '';
+
 function readMessagesAfter(cursor) {
-  var raw;
+  var st;
   try {
-    raw = fs.readFileSync(MESSAGES_PATH, 'utf8');
+    st = fs.statSync(MESSAGES_PATH);
   } catch (e) {
     return [];
   }
+  if (st.size < fileOffset) { fileOffset = 0; partial = ''; } // truncated: rescan
+  if (st.size === fileOffset) return [];
+
+  var fd, read;
+  var buf = Buffer.alloc(st.size - fileOffset);
+  try {
+    fd = fs.openSync(MESSAGES_PATH, 'r');
+    read = fs.readSync(fd, buf, 0, buf.length, fileOffset);
+  } catch (e) {
+    return [];
+  } finally {
+    if (fd !== undefined) try { fs.closeSync(fd); } catch (e2) { /* ignore */ }
+  }
+  fileOffset += read;
+
+  var lines = (partial + buf.slice(0, read).toString('utf8')).split('\n');
+  partial = lines.pop(); // incomplete tail (or '') waits for its newline
+
   var out = [];
-  var lines = raw.split('\n');
   for (var i = 0; i < lines.length; i++) {
     var line = lines[i].replace(/\r/g, '').trim();
     if (line === '') continue;
@@ -63,7 +86,7 @@ function readMessagesAfter(cursor) {
     try {
       msg = JSON.parse(line);
     } catch (e) {
-      continue; // skip torn/partial writes; complete line picked up next poll
+      continue; // corrupt line: skip it for good
     }
     if (msg && typeof msg.id === 'number' && msg.id > cursor) out.push(msg);
   }
