@@ -20,10 +20,12 @@ lifecycle exactly. This file only adds what is specific to this skill.
   `<!-- PG:CONTENT -->` marker. Set the `<!-- PG:TITLE -->` marker to a short title.
 - The template already provides the `#pg-actions` buttons (Tweak style,
   Regenerate, Finish - the runtime sidebar adopts them) and the
-  `<!-- PG:SNIPPET -->` marker for the runtime. Keep them intact.
+  `<!-- PG:SNIPPET -->` marker. Keep all markers intact in your draft -
+  `build-page.js` does the splicing (LOOP.md section 1).
 - Make the content genuinely interactive where it helps (sliders, toggles,
   editable fields, live previews) - plain inline JS. Enrich visually per
-  LOOP.md: inline SVG/canvas drawings, vendored d3/mermaid when they earn it.
+  LOOP.md: inline SVG/canvas drawings, the `<!-- PG:VENDOR:D3 -->` marker
+  when data-driven charts earn it.
 - Wire any custom buttons you add through `pg.action('<name>', {...})` and
   document them in your handler table below as you go.
 

@@ -45,7 +45,7 @@ Two live mechanisms, opposite directions:
 ## Install
 
 ```
-/plugin marketplace add EwoutVanGossum/interactive-playground
+/plugin marketplace add DenEwout/interactive-playground
 /plugin install playgrounds@interactive-playground
 ```
 
@@ -58,6 +58,30 @@ Or from a local clone:
 **Requirements:** Node.js >= 14 on PATH. Works best in **accept-edits / auto
 mode** — in normal mode you will be asked to approve each page edit, which
 defeats the "never leave the browser" flow (but still works).
+
+## 🪞 Make the repo explain itself
+
+The most fun way to evaluate this plugin is to point it at its own source:
+
+```
+git clone https://github.com/DenEwout/interactive-playground
+cd interactive-playground
+claude
+> /plugin marketplace add .
+> /plugin install playgrounds@interactive-playground
+> /teach-me how this codebase works, step by step
+```
+
+Claude reads the actual source, boots the tiny server you're about to learn
+about, and serves you an interactive lesson **through the very feedback loop
+the lesson describes**. The step about the watcher is delivered *by* the
+watcher. When a quiz asks "what happens when you click an answer?", clicking
+the answer is the answer — your click travels `POST /api/message` →
+`messages.jsonl` → watcher → Claude, and the page updates with your score.
+The lesson is its own demo. Inception, but with more Node.
+
+(Quiz scores persist in `.playground/lesson.json`, so you can quit halfway
+and pick the tour back up tomorrow.)
 
 ## The four skills
 
@@ -194,8 +218,8 @@ tours of a codebase, data-file explorers.
 ## Development
 
 ```
-node scripts/smoke-test.js        # full protocol + watcher test suite (27 checks)
-.\scripts\send-message.ps1 -Type feedback -Text "make it blue"   # simulate a browser click
+node scripts/smoke-test.js        # full protocol + watcher test suite (99 checks)
+node scripts/send-message.js --type feedback --text "make it blue"   # simulate a browser click
 ```
 
 Repo layout: the marketplace manifest lives in `.claude-plugin/marketplace.json`;

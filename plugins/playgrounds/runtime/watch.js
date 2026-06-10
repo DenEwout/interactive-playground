@@ -20,7 +20,8 @@ function parseArgs(argv) {
       args.dir = path.resolve(argv[i + 1]);
       i++;
     } else if (argv[i] === '--timeout' && argv[i + 1]) {
-      args.timeout = parseInt(argv[i + 1], 10) || 600;
+      var t = parseInt(argv[i + 1], 10);
+      args.timeout = isNaN(t) ? 600 : Math.max(1, t); // explicit 0/negative clamp to 1s, not the default
       i++;
     }
   }
@@ -112,6 +113,23 @@ function serverAlive() {
 
 var deadline = Date.now() + args.timeout * 1000;
 var nextLivenessCheck = 0;
+var cursor = readCursor(); // read once: only this process writes it, at exit
+var pollTimer = null;
+
+// Fast path (PROTOCOL.md Watcher): fs.watch turns an append into an immediate
+// tick instead of waiting out the 500 ms poll. The poll stays as the
+// normative fallback; a duplicate event just costs one extra stat.
+try {
+  var dirWatcher = fs.watch(DIR, function (evt, name) {
+    if (!name || name.toString() === 'messages.jsonl') {
+      if (pollTimer) clearTimeout(pollTimer);
+      tick();
+    }
+  });
+  // Without an error listener, an async watcher error (session dir deleted)
+  // would be an uncaught exception outside the 0/2/3 exit contract.
+  dirWatcher.on('error', function () { /* poll fallback keeps working */ });
+} catch (e) { /* fs.watch unavailable: 500 ms poll only */ }
 
 function tick() {
   var now = Date.now();
@@ -124,7 +142,6 @@ function tick() {
     }
   }
 
-  var cursor = readCursor();
   var fresh = readMessagesAfter(cursor);
   if (fresh.length > 0) {
     var highest = cursor;
@@ -132,7 +149,13 @@ function tick() {
       process.stdout.write(JSON.stringify(fresh[i]) + '\n');
       if (fresh[i].id > highest) highest = fresh[i].id;
     }
-    fs.writeFileSync(CURSOR_PATH, String(highest) + '\n');
+    try {
+      fs.writeFileSync(CURSOR_PATH, String(highest) + '\n');
+    } catch (e) {
+      // Messages were already printed: report on stderr but keep the exit
+      // inside the 0/2/3 contract. The next run may re-deliver (at-least-once).
+      process.stderr.write('WATCH cursor write failed: ' + e.message + '\n');
+    }
     process.exit(0);
   }
 
@@ -141,7 +164,7 @@ function tick() {
     process.exit(2);
   }
 
-  setTimeout(tick, POLL_MS);
+  pollTimer = setTimeout(tick, POLL_MS);
 }
 
 tick();

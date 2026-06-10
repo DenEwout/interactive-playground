@@ -2,3 +2,6 @@
 .playground/
 
 node_modules/
+
+# IDE metadata
+.idea/

@@ -12,22 +12,25 @@ message — replacing the classic /playground copy-to-prompt round trip.
 plugins/playgrounds/
   .claude-plugin/plugin.json           plugin manifest (bump version here AND in marketplace.json)
   runtime/
-    PROTOCOL.md                        NORMATIVE wire spec - routes, message schema, limits
+    PROTOCOL.md                        NORMATIVE wire spec - routes, message schema, limits, long-poll
     LOOP.md                            session lifecycle every skill follows at runtime
-    server.js                          zero-dep HTTP server (loopback only, OS-assigned port)
-    watch.js                           blocking watcher: exit 0 = new message(s), 2 = idle timeout, 3 = server dead
-    snippet.html                       browser helper embedded into every generated page (builds the Claude sidebar)
-    vendor/                            UMD builds (d3) skills may INLINE into pages - never served, never linked
+    server.js                          zero-dep HTTP server (loopback only, OS-assigned port, status long-poll)
+    watch.js                           blocking watcher (fs.watch fast path + 500ms poll): exit 0 = new message(s), 2 = idle timeout, 3 = server dead
+    start.js                           one-call bootstrap: node check, gitignore, reuse-or-spawn server (detached), readiness wait
+    build-page.js                      assembles SESSION/draft.html + snippet (+ optional d3) into playground.html - Claude never emits those bytes
+    snippet.html                       browser helper spliced into every generated page by build-page.js (builds the Claude sidebar)
+    vendor/                            UMD builds (d3) build-page.js inlines at the PG:VENDOR:D3 marker - never served, never linked
   skills/<name>/{SKILL.md, template.html}   four skills: interactive-playground, teach-me,
                                             pr-playground, design-playground
-scripts/smoke-test.js                  full protocol + watcher + snippet suite (61 checks)
+scripts/smoke-test.js                  full protocol + long-poll + watcher + build-page + start + snippet suite (99 checks)
 scripts/send-message.js                simulate a browser message against a running server (any OS)
 ```
 
 ## Change policy (the one rule that matters)
 
 `runtime/PROTOCOL.md` is the source of truth. Change the spec **first**, then
-the implementations (`server.js`, `watch.js`, `snippet.html`, templates), then run:
+the implementations (`server.js`, `watch.js`, `snippet.html`, `build-page.js`,
+`start.js`, templates), then run:
 
 ```
 node scripts/smoke-test.js
@@ -69,7 +72,8 @@ live in LOOP.md + PROTOCOL.md — keep them in sync if you touch either.
 ## Testing changes locally
 
 - Unit/protocol: `node scripts/smoke-test.js`.
-- Manual loop: start `node plugins/playgrounds/runtime/server.js --dir "<abs>\.playground"`,
+- Manual loop: start `node plugins/playgrounds/runtime/start.js --dir "<abs>\.playground"`
+  (or `server.js` directly for a foreground server),
   then `node scripts/send-message.js --type feedback --text "..."`, then run
   `node plugins/playgrounds/runtime/watch.js --dir "<abs>\.playground" --timeout 10`.
 - The marketplace is typically installed locally via

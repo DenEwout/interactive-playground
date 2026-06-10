@@ -21,6 +21,15 @@ var MAX_CHOICE_ACTION_CHARS = 50;
 var VALID_TYPES = ['feedback', 'action', 'answer', 'regenerate', 'done'];
 var VALID_CLAUDE_STATES = ['working', 'idle'];
 
+// Long-poll (PROTOCOL.md "Long-poll"): park /api/status?wait=1 responses until
+// the state changes. PG_TEST_WAIT_MS shortens the park timeout in tests only.
+var MAX_PARKED = 32;
+var HTML_FLUSH_DEBOUNCE_MS = 150;
+var WAIT_TIMEOUT_MS = (function () {
+  var t = parseInt(process.env.PG_TEST_WAIT_MS || '', 10);
+  return isNaN(t) ? 25000 : Math.max(50, t);
+})();
+
 function parseArgs(argv) {
   var args = { dir: null };
   for (var i = 2; i < argv.length; i++) {
@@ -45,22 +54,35 @@ var SERVER_JSON_PATH = path.join(DIR, 'server.json');
 
 fs.mkdirSync(DIR, { recursive: true });
 
-// Continue ids from an existing log (ids are 1-based line numbers).
-function countMessages() {
+// Boot repair + id continuation (PROTOCOL.md): a crash mid-append can leave a
+// trailing partial line - truncate it so the next append starts on a clean
+// line, then continue ids from the highest *parseable* id (corrupt lines are
+// skipped here exactly as the watcher skips them).
+function repairAndCountMessages() {
+  var raw;
   try {
-    var raw = fs.readFileSync(MESSAGES_PATH, 'utf8');
-    var n = 0;
-    var lines = raw.split('\n');
-    for (var i = 0; i < lines.length; i++) {
-      if (lines[i].replace(/\r/g, '').trim() !== '') n++;
-    }
-    return n;
+    raw = fs.readFileSync(MESSAGES_PATH, 'utf8');
   } catch (e) {
     return 0;
   }
+  if (raw.length > 0 && raw.charAt(raw.length - 1) !== '\n') {
+    raw = raw.slice(0, raw.lastIndexOf('\n') + 1);
+    fs.writeFileSync(MESSAGES_PATH, raw);
+  }
+  var highest = 0;
+  var lines = raw.split('\n');
+  for (var i = 0; i < lines.length; i++) {
+    var line = lines[i].replace(/\r/g, '').trim();
+    if (line === '') continue;
+    try {
+      var m = JSON.parse(line);
+      if (m && typeof m.id === 'number' && m.id > highest) highest = m.id;
+    } catch (e2) { /* corrupt line: ignored, the watcher skips it too */ }
+  }
+  return highest;
 }
 
-var lastMessageId = countMessages();
+var lastMessageId = repairAndCountMessages();
 var recentNonces = []; // LRU of last accepted nonces
 
 // Per-session control token (PROTOCOL.md): authorizes /api/claude-status and
@@ -68,7 +90,16 @@ var recentNonces = []; // LRU of last accepted nonces
 var TOKEN = crypto.randomBytes(16).toString('hex');
 
 function checkToken(req, res) {
-  if (req.headers['x-pg-token'] === TOKEN) return true;
+  var got = req.headers['x-pg-token'];
+  var ok = false;
+  if (typeof got === 'string' && got.length === TOKEN.length) {
+    try {
+      ok = crypto.timingSafeEqual(Buffer.from(got, 'utf8'), Buffer.from(TOKEN, 'utf8'));
+    } catch (e) {
+      ok = false;
+    }
+  }
+  if (ok) return true;
   sendJson(res, 403, { ok: false, error: 'bad_token' });
   return false;
 }
@@ -109,6 +140,8 @@ function setClaudeStatus(state, note, choices) {
     seq: claudeStatus.seq + 1,
     ts: new Date().toISOString()
   };
+  // Wake parked long-polls right away: a seq bump is exactly what they wait on.
+  flushChangedWaits();
 }
 
 function sendJson(res, status, obj) {
@@ -124,7 +157,24 @@ function notFound(res) {
   sendJson(res, 404, { ok: false, error: 'not_found' });
 }
 
+// In-memory copy of playground.html, invalidated by the same fs.watch that
+// tracks htmlVersion. Only trusted while the watch is healthy; responses are
+// byte-identical to a disk read (PROTOCOL.md Routes).
+var htmlCache = null;
+
+function serveHtmlBuffer(res, buf) {
+  res.writeHead(200, {
+    'Content-Type': 'text/html; charset=utf-8',
+    'Cache-Control': 'no-store'
+  });
+  res.end(buf);
+}
+
 function serveHtml(res) {
+  if (htmlWatchOk && htmlCache) {
+    serveHtmlBuffer(res, htmlCache);
+    return;
+  }
   fs.readFile(HTML_PATH, function (err, buf) {
     if (err) {
       res.writeHead(404, {
@@ -143,11 +193,8 @@ function serveHtml(res) {
       );
       return;
     }
-    res.writeHead(200, {
-      'Content-Type': 'text/html; charset=utf-8',
-      'Cache-Control': 'no-store'
-    });
-    res.end(buf);
+    if (htmlWatchOk) htmlCache = buf;
+    serveHtmlBuffer(res, buf);
   });
 }
 
@@ -164,18 +211,128 @@ function statHtmlVersion() {
 var cachedHtmlVersion = statHtmlVersion();
 var htmlWatchOk = false;
 try {
-  fs.watch(DIR, function (evt, name) {
+  var htmlWatcher = fs.watch(DIR, function (evt, name) {
     if (!name || name.toString() === 'playground.html') {
+      htmlCache = null;
       fs.stat(HTML_PATH, function (err, st) {
-        cachedHtmlVersion = (err || !st) ? 0 : st.mtimeMs;
+        var v = (err || !st) ? 0 : st.mtimeMs;
+        if (v !== cachedHtmlVersion) {
+          cachedHtmlVersion = v;
+          scheduleHtmlFlush();
+        }
       });
     }
   });
+  // The FSWatcher can error asynchronously (session dir deleted/renamed);
+  // without a listener that is an uncaught exception that kills the server.
+  htmlWatcher.on('error', function () { htmlWatchOk = false; });
   htmlWatchOk = true;
 } catch (e) { /* fs.watch unavailable on this platform: stat per request */ }
 
 function htmlVersion() {
   return htmlWatchOk ? cachedHtmlVersion : statHtmlVersion();
+}
+
+function statusBody() {
+  return { ok: true, htmlVersion: htmlVersion(), lastMessageId: lastMessageId, claude: claudeStatus };
+}
+
+// Parked long-poll responses (PROTOCOL.md "Long-poll"). Each entry waits for
+// the html version or the Claude seq to move away from its `since` values;
+// a per-entry timer answers with the unchanged status after WAIT_TIMEOUT_MS.
+var parkedWaits = [];
+
+function removeWait(w) {
+  var i = parkedWaits.indexOf(w);
+  if (i !== -1) parkedWaits.splice(i, 1);
+}
+
+function respondWait(w) {
+  clearTimeout(w.timer);
+  sendJson(w.res, 200, statusBody());
+}
+
+function flushChangedWaits() {
+  if (parkedWaits.length === 0) { syncWaitFallbackTicker(); return; }
+  var hv = String(htmlVersion());
+  var ready = [];
+  for (var i = 0; i < parkedWaits.length; i++) {
+    var w = parkedWaits[i];
+    if (hv !== w.sinceHtml || claudeStatus.seq !== w.sinceSeq) ready.push(w);
+  }
+  for (var j = 0; j < ready.length; j++) {
+    removeWait(ready[j]);
+    respondWait(ready[j]);
+  }
+  syncWaitFallbackTicker();
+}
+
+function flushAllWaits() {
+  var all = parkedWaits.splice(0, parkedWaits.length);
+  for (var i = 0; i < all.length; i++) respondWait(all[i]);
+  syncWaitFallbackTicker();
+}
+
+function parkWait(res, sinceHtml, sinceSeq) {
+  var w = { res: res, sinceHtml: sinceHtml, sinceSeq: sinceSeq, timer: null };
+  w.timer = setTimeout(function () {
+    removeWait(w);
+    respondWait(w);
+    syncWaitFallbackTicker();
+  }, WAIT_TIMEOUT_MS);
+  res.on('close', function () {
+    clearTimeout(w.timer);
+    removeWait(w);
+    syncWaitFallbackTicker();
+  });
+  parkedWaits.push(w);
+  syncWaitFallbackTicker();
+}
+
+// Html changes normally wake parked waits via fs.watch. When fs.watch is
+// unavailable, a 500 ms ticker (only while something is parked) keeps the
+// long-poll honest instead of letting it sleep through edits.
+var waitFallbackTicker = null;
+
+function syncWaitFallbackTicker() {
+  var need = !htmlWatchOk && parkedWaits.length > 0;
+  if (need && !waitFallbackTicker) {
+    waitFallbackTicker = setInterval(flushChangedWaits, 500);
+  } else if (!need && waitFallbackTicker) {
+    clearInterval(waitFallbackTicker);
+    waitFallbackTicker = null;
+  }
+}
+
+// Debounced wake on html change: coalesces the tmp+rename double event of an
+// atomic publish and rapid consecutive Edits into one browser reload.
+var htmlFlushTimer = null;
+
+function scheduleHtmlFlush() {
+  if (htmlFlushTimer) return;
+  htmlFlushTimer = setTimeout(function () {
+    htmlFlushTimer = null;
+    flushChangedWaits();
+  }, HTML_FLUSH_DEBOUNCE_MS);
+}
+
+function handleStatus(req, res) {
+  var qs = (req.url || '').split('?')[1] || '';
+  if (/(^|&)wait=1(&|$)/.test(qs) && parkedWaits.length < MAX_PARKED) {
+    var m = /(^|&)since=([^&]*)/.exec(qs);
+    var since = m ? decodeURIComponent(m[2]) : '';
+    var cut = since.lastIndexOf(':');
+    if (cut > 0 && cut < since.length - 1) {
+      var sinceHtml = since.slice(0, cut);
+      var sinceSeq = parseInt(since.slice(cut + 1), 10);
+      if (!isNaN(sinceSeq) && String(htmlVersion()) === sinceHtml && claudeStatus.seq === sinceSeq) {
+        parkWait(res, sinceHtml, sinceSeq);
+        return;
+      }
+    }
+    // absent/garbage `since` or already-changed state: answer immediately
+  }
+  sendJson(res, 200, statusBody());
 }
 
 // Appends are async but serialized through this queue so file order always
@@ -247,18 +404,17 @@ function handleMessage(req, res) {
       sendJson(res, 400, { ok: false, error: 'bad_type' });
       return;
     }
-    if (msg.nonce && recentNonces.indexOf(msg.nonce) !== -1) {
+    if (typeof msg.nonce !== 'string' || msg.nonce === '') {
+      sendJson(res, 400, { ok: false, error: 'bad_nonce' });
+      return;
+    }
+    if (recentNonces.indexOf(msg.nonce) !== -1) {
       sendJson(res, 200, { ok: true, deduped: true });
       return;
     }
     if (lastMessageId >= MAX_MESSAGES) {
       sendJson(res, 429, { ok: false, error: 'too_many_messages' });
       return;
-    }
-
-    if (msg.nonce) {
-      recentNonces.push(msg.nonce);
-      if (recentNonces.length > NONCE_LRU_SIZE) recentNonces.shift();
     }
 
     lastMessageId++;
@@ -268,8 +424,16 @@ function handleMessage(req, res) {
     var line = JSON.stringify(msg);
     enqueueAppend(line, function (err) {
       if (err) {
+        // The nonce is NOT recorded on failure: the LRU holds *accepted*
+        // nonces only (PROTOCOL.md), so a client retry with the same nonce
+        // is persisted instead of being silently "deduped" away. The id gap
+        // left by the failed message is fine - ids only need to increase.
         sendJson(res, 500, { ok: false, error: 'write_failed' });
         return;
+      }
+      if (msg.nonce) {
+        recentNonces.push(msg.nonce);
+        if (recentNonces.length > NONCE_LRU_SIZE) recentNonces.shift();
       }
       process.stdout.write(line + '\n');
       // The browser shows its progress indicator right away; Claude posts idle
@@ -302,7 +466,7 @@ var server = http.createServer(function (req, res) {
   if (req.method === 'GET' && url === '/') {
     serveHtml(res);
   } else if (req.method === 'GET' && url === '/api/status') {
-    sendJson(res, 200, { ok: true, htmlVersion: htmlVersion(), lastMessageId: lastMessageId, claude: claudeStatus });
+    handleStatus(req, res);
   } else if (req.method === 'GET' && url === '/api/health') {
     sendJson(res, 200, {
       ok: true,
@@ -320,6 +484,8 @@ var server = http.createServer(function (req, res) {
   } else if (req.method === 'POST' && url === '/api/shutdown') {
     if (!checkToken(req, res)) return;
     sendJson(res, 200, { ok: true });
+    // Parked long-polls get the final state instead of a connection reset.
+    flushAllWaits();
     setTimeout(function () { process.exit(0); }, 250);
   } else {
     notFound(res);

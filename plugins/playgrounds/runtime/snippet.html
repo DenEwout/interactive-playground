@@ -453,15 +453,26 @@
     xhr.send(JSON.stringify(body));
   }
 
-  function get(path, ok, fail) {
+  function get(path, ok, fail, timeoutMs) {
     var xhr = new XMLHttpRequest();
+    var settled = false; // a timed-out xhr also reaches readyState 4: report once
+    function done(success, payload) {
+      if (settled) return;
+      settled = true;
+      if (success) { if (ok) ok(payload); }
+      else { if (fail) fail(payload); }
+    }
     xhr.open('GET', path, true);
+    if (timeoutMs) {
+      xhr.timeout = timeoutMs;
+      xhr.ontimeout = function () { done(false, -1); };
+    }
     xhr.onreadystatechange = function () {
       if (xhr.readyState !== 4) return;
-      if (xhr.status >= 200 && xhr.status < 300) { if (ok) ok(xhr.responseText); }
-      else { if (fail) fail(xhr.status); }
+      if (xhr.status >= 200 && xhr.status < 300) done(true, xhr.responseText);
+      else done(false, xhr.status);
     };
-    xhr.onerror = function () { if (fail) fail(0); };
+    xhr.onerror = function () { done(false, 0); };
     xhr.send();
   }
 
@@ -513,8 +524,10 @@
         if (msg.type === 'done') endedView(); // server exit is expected now
         else setBusyView(); // optimistic: server flips to working on accept anyway
       }, function () {
+        // a failed send only toasts - degrade-to-fallback is decided by the
+        // status poll alone, so its consecutive-failure counter stays a pure
+        // signal (polls reset it every second while the server is healthy)
         toast('Could not reach the playground server');
-        registerFailure();
       });
     } else {
       copyText(formatForPrompt(msg), function (ok) {
@@ -548,8 +561,9 @@
 
   function saveState() {
     try {
-      var state = { scrollX: window.scrollX || 0, scrollY: window.scrollY || 0, inputs: {} };
+      var state = { scrollX: window.scrollX || 0, scrollY: window.scrollY || 0, inputs: {}, count: 0 };
       var els = document.querySelectorAll('input, textarea, select');
+      state.count = els.length;
       for (var i = 0; i < els.length; i++) {
         var item = els[i];
         var key = item.id || ('idx' + i);
@@ -568,8 +582,13 @@
       var state = JSON.parse(raw);
       sessionStorage.removeItem('pg-state');
       var els = document.querySelectorAll('input, textarea, select');
+      // positional idx* keys are only trustworthy when the reload did not
+      // change the input list (the reload usually happens because Claude
+      // edited the page) - id-keyed inputs always restore
+      var sameShape = !('count' in state) || state.count === els.length;
       for (var i = 0; i < els.length; i++) {
         var item = els[i];
+        if (!item.id && !sameShape) continue;
         var key = item.id || ('idx' + i);
         if (!(key in state.inputs)) continue;
         if (item.type === 'checkbox' || item.type === 'radio') item.checked = !!state.inputs[key];
@@ -590,12 +609,23 @@
     }
   }
 
+  function canLongPoll() {
+    return !document.hidden && htmlVersion !== null && claudeSeq !== null;
+  }
+
   function pollStatus() {
     if (mode !== 'api' || ended) return;
-    get('/api/status', function (body) {
+    // a visible tab holds one long-poll (PROTOCOL.md: the server answers on
+    // change, or with the unchanged status after ~25 s); hidden tabs use a
+    // plain slow poll so they never occupy a parked slot
+    var wait = canLongPoll();
+    var url = wait
+      ? '/api/status?wait=1&since=' + encodeURIComponent(htmlVersion + ':' + claudeSeq)
+      : '/api/status';
+    get(url, function (body) {
       pollFailures = 0;
       var status;
-      try { status = JSON.parse(body); } catch (e) { return scheduleNextPoll(); }
+      try { status = JSON.parse(body); } catch (e) { return scheduleNextPoll(1000); }
       if (htmlVersion === null) {
         htmlVersion = status.htmlVersion;
       } else if (status.htmlVersion !== htmlVersion) {
@@ -607,16 +637,21 @@
       scheduleNextPoll();
     }, function () {
       registerFailure();
-      scheduleNextPoll();
-    });
+      scheduleNextPoll(1000); // a dead server still hits 5 failures in ~5 s
+    }, wait ? 35000 : 0); // client timeout above the server's park timeout
   }
 
   var pollTimer = null;
-  function scheduleNextPoll() {
+  function scheduleNextPoll(delayMs) {
     if (mode !== 'api' || ended) return;
     if (pollTimer) clearTimeout(pollTimer);
-    // hidden tabs back off to 5 s; visibilitychange below polls immediately on return
-    pollTimer = setTimeout(pollStatus, document.hidden ? 5000 : 1000);
+    if (delayMs === undefined) {
+      // hidden tabs back off to 5 s (visibilitychange below polls immediately
+      // on return); a visible long-poll re-issues at once - the server does
+      // the waiting; without long-poll context yet, pace at 1 s
+      delayMs = document.hidden ? 5000 : (canLongPoll() ? 0 : 1000);
+    }
+    pollTimer = setTimeout(pollStatus, delayMs);
   }
 
   document.addEventListener('visibilitychange', function () {
