@@ -28,22 +28,17 @@ lifecycle exactly. This file only adds what is specific to this skill.
    Keep it updated on every transition - it is your memory if the conversation
    gets compacted. Re-read it whenever you are unsure of state.
 
-## The shell provides
-
-Start with `--shell "${CLAUDE_PLUGIN_ROOT}/skills/teach-me/shell.html"`.
-It renders a lesson header, styles `#pg-progress` dots, `.pg-aside` note boxes
-and the quiz pattern, wires quiz clicks (local reveal + an `answer` action to
-you), and gives the sidebar Explain differently / Quiz me / Next lesson /
-Finish buttons.
-
 ## Writing content
 
-Render ONE lesson step at a time: progress dots, explanation, a concrete
-example (runnable/interactive inline where possible), optionally one quiz.
+Use **`content.md`** (Markdown: headings, prose, fenced code, mermaid
+diagrams - far cheaper to write than HTML). Render ONE lesson step at a time:
+progress dots, explanation, a concrete example, optionally one quiz. Embed the
+widgets as inline HTML:
 
-- Progress dots from `outline`, at the top of the content:
+- Progress dots (top of the content):
   `<div id="pg-progress"><span class="dot done"></span><span class="dot active"></span><span class="dot"></span><span class="label">Step 2 of 3 - Title</span></div>`
-- Quiz pattern (the shell wires the clicks - write plain markup only):
+- Aside notes: `<div class="pg-aside">...</div>`
+- Quiz (the shell wires clicks: local reveal + an `answer` action to you):
 
   ```html
   <div class="pg-quiz" id="q1">
@@ -53,6 +48,8 @@ example (runnable/interactive inline where possible), optionally one quiz.
     <div class="pg-quiz-explain" hidden>Why B is correct ...</div>
   </div>
   ```
+- Per-skill sidebar buttons (put once in the content):
+  `<span data-pg-claude><button data-pg-action="explain-differently">Explain differently</button> <button data-pg-action="quiz-me">Quiz me</button> <button data-pg-action="next-lesson">Next lesson</button></span>`
 
 ## Handler table (`action` messages)
 
@@ -61,10 +58,10 @@ example (runnable/interactive inline where possible), optionally one quiz.
 | `explain-differently` | Re-render the CURRENT step with a different angle - new analogy, different example. Do not advance. |
 | `next-lesson` | Advance `currentStep` in lesson.json, render the next step. If it was the last step, render a recap and point at Finish. |
 | `quiz-me` | Render 2-3 quiz questions covering material taught so far (not yet-untaught steps). |
-| `answer` (`data.questionId/choice/correct`) | Record the result in `lesson.json` `scores`, then edit the content to mark the chosen option, briefly explain why it is right/wrong, and reveal the "Next lesson" affordance. |
+| `answer` (`data.questionId/choice/correct`) | Record the result in `lesson.json` `scores`, then edit the content to mark the outcome, briefly explain why, and reveal the "Next lesson" affordance. |
 
 `user-input` messages are usually questions - answer them inline in the lesson
-(e.g. a `.pg-aside` box below the current paragraph), do not advance the lesson.
+(a `.pg-aside` below the current paragraph), do not advance the lesson.
 
 ## Session summary
 

@@ -13,24 +13,17 @@ Iterate on a design for: **$ARGUMENTS**
 First read `${CLAUDE_PLUGIN_ROOT}/runtime/LOOP.md` and follow its session
 lifecycle exactly. This file only adds what is specific to this skill.
 
-## The shell provides
-
-Start with `--shell "${CLAUDE_PLUGIN_ROOT}/skills/design-playground/shell.html"`.
-A responsive `#pg-gallery` grid, the variant-card styling, variant-note wiring
-(input + Send → a `user-input` with the variant as `target`), and sidebar
-Compare variants / Finish buttons.
-
-## Writing content
+## Writing content (`content.html`)
 
 Generate **3 genuinely different variants** (layout, typography, color
-direction - not three shades of the same idea). The content fragment:
+direction - not three shades of the same idea). Each card's design lives in a
+scoped `<style>` block / inline styles so variants cannot bleed into each
+other (the white `.pg-variant-canvas` is the design surface):
 
 ```html
 <!-- PG:HISTORY gen 1 → preferred B → gen 2 ... (your lineage memory, keep updating) -->
-<header>
-  <h1>What is being designed</h1>
-  <div id="pg-lineage">gen 1 → preferred B → gen 2</div>
-</header>
+<h1>What is being designed</h1>
+<div id="pg-lineage">gen 1 → preferred B → gen 2</div>
 <div id="pg-gallery">
   <article class="pg-variant" id="variant-A">
     <div class="pg-variant-bar">
@@ -40,23 +33,19 @@ direction - not three shades of the same idea). The content fragment:
         <button data-pg-action="remix" data-pg-data='{"variant":"A"}'>&#8634; Remix</button>
       </span>
     </div>
-    <div class="pg-variant-canvas">
-      ...the design itself, styles scoped inline or via a unique prefix...
-    </div>
+    <div class="pg-variant-canvas">...the design itself...</div>
     <div class="pg-variant-note" data-pg-claude data-variant="A">
-      <input type="text" placeholder="Notes on this variant...">
-      <button>Send</button>
+      <input type="text" placeholder="Notes on this variant..."><button>Send</button>
     </div>
   </article>
   <!-- variants B and C likewise -->
 </div>
 <div id="pg-extra"></div>
+<span data-pg-claude><button data-pg-action="compare">Compare variants</button></span>
 ```
 
-Each card's design lives in a scoped `<style>` block / inline styles so
-variants cannot bleed into each other. Update the lineage breadcrumb and the
-`PG:HISTORY` comment every round - they are how you reconstruct the search
-path after a context compaction.
+Update the lineage breadcrumb and the `PG:HISTORY` comment every round - they
+are how you reconstruct the search path after a context compaction.
 
 ## Handler table (`action` messages)
 

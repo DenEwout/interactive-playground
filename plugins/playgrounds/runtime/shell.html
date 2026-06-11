@@ -1,0 +1,222 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title><!-- PG:TITLE --></title>
+<style>
+  /* Base styling comes from Pico (classless, inlined by the assembler) and the
+     shared palette vars from the snippet. Only skill patterns live here. */
+
+  /* Deliberate reading column - don't rely on Pico's body>main container,
+     which gives neither comfortable top space nor a right gutter next to the
+     sidebar. */
+  :root { --pico-font-size: 100%; }
+  main#pg-content-root {
+    max-width: 880px;
+    margin: 0 auto;
+    padding: 36px 36px 72px;
+  }
+  main#pg-content-root h1 { font-size: 1.9rem; }
+  main#pg-content-root h2 { font-size: 1.45rem; }
+
+  /* mermaid diagrams: centered, never overflowing the column */
+  .mermaid { display: flex; justify-content: center; margin: 20px 0; }
+  .mermaid svg { max-width: 100%; height: auto; }
+
+  /* teach-me: progress dots, asides, quizzes (markup patterns in SKILL.md) */
+  #pg-progress { display: flex; gap: 8px; align-items: center; margin: 14px 0 4px; }
+  #pg-progress .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--border); }
+  #pg-progress .dot.done { background: var(--good); }
+  #pg-progress .dot.active { background: var(--accent); }
+  #pg-progress .label { color: var(--muted); font-size: 13px; margin-left: 8px; }
+  .pg-aside {
+    border-left: 3px solid var(--accent); background: var(--panel);
+    padding: 10px 14px; border-radius: 0 8px 8px 0; margin: 14px 0; color: var(--muted);
+  }
+  .pg-quiz { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 16px; margin: 18px 0; }
+  .pg-quiz-q { font-weight: 600; margin-top: 0; }
+  .pg-quiz-opt {
+    display: block; width: 100%; text-align: left; margin: 6px 0; padding: 10px 12px;
+    background: var(--bg); color: var(--text); border: 1px solid var(--border);
+    border-radius: 8px; font: inherit; cursor: pointer;
+  }
+  .pg-quiz-opt:hover { border-color: var(--accent); }
+  .pg-quiz-opt.correct { border-color: var(--good); color: var(--good); }
+  .pg-quiz-opt.wrong { border-color: var(--bad); color: var(--bad); }
+  .pg-quiz.answered .pg-quiz-opt { pointer-events: none; opacity: .8; }
+  .pg-quiz-explain { margin-top: 10px; color: var(--muted); }
+
+  /* design-playground: variant cards in a gallery */
+  #pg-lineage { color: var(--muted); font-size: 13px; }
+  #pg-gallery { display: grid; grid-template-columns: repeat(auto-fit, minmax(360px, 1fr)); gap: 18px; margin: 20px 0; }
+  .pg-variant { border: 1px solid var(--border); border-radius: 12px; overflow: hidden; background: var(--panel); display: flex; flex-direction: column; }
+  .pg-variant-bar { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 10px 14px; border-bottom: 1px solid var(--border); font-size: 13px; }
+  .pg-variant-bar button { width: auto; margin: 0; padding: 5px 10px; font-size: 12.5px; }
+  .pg-variant-canvas { background: #fff; color: #111; min-height: 320px; overflow: auto; }
+  .pg-variant-note { display: flex; gap: 8px; padding: 10px 14px; border-top: 1px solid var(--border); }
+  .pg-variant-note input { margin: 0; }
+  .pg-variant-note button { width: auto; margin: 0; padding: 0 12px; }
+
+  /* pr-playground: Claude findings + collected review (diff itself is diff2html) */
+  .pg-claude-note {
+    margin: 6px 0; padding: 8px 12px; background: var(--panel);
+    border-left: 3px solid var(--accent); border-radius: 0 8px 8px 0; font-size: 14px;
+  }
+  .pg-claude-note.warn { border-left-color: var(--bad); }
+  .pg-claude-note .who { color: var(--accent); font-weight: 600; }
+  .pg-claude-note.warn .who { color: var(--bad); }
+  #pg-review { border: 1px solid var(--border); border-radius: 10px; background: var(--panel); padding: 14px 16px; margin-top: 24px; }
+  #pg-review .entry { border-top: 1px solid var(--border); padding: 8px 0; }
+  #pg-review .entry .where { color: var(--muted); font: 12px ui-monospace, Consolas, monospace; }
+  #pg-review .who { color: var(--accent); font-weight: 600; }
+  .pg-comment-box { display: flex; gap: 8px; margin: 8px 0; }
+  .pg-comment-box textarea { margin: 0; }
+  .pg-comment-box button { width: auto; margin: 0; align-self: stretch; }
+</style>
+</head>
+<body>
+
+<main id="pg-content-root">
+<!-- PG:CONTENT -->
+</main>
+
+<!-- Skill actions: the runtime sidebar adopts these buttons (hidden in file mode). -->
+<div id="pg-actions" hidden>
+  <button data-pg-action="regenerate" title="Ask Claude to rebuild the page (Claude will confirm first)">Regenerate</button>
+  <button data-pg-action="done" title="End the session">Finish</button>
+</div>
+
+<script>
+// Shell glue: enhancement passes (hljs / mermaid / diff2html) + skill widget
+// delegates. window.pgEnhance is re-run by the snippet after every morph.
+(() => {
+  const fileMode = location.protocol === 'file:';
+  mermaid.initialize({
+    startOnLoad: false,
+    theme: 'base',
+    themeVariables: {
+      darkMode: true, background: 'transparent', fontFamily: 'system-ui, sans-serif',
+      primaryColor: '#30302d', primaryTextColor: '#edeae3', primaryBorderColor: '#5c4a3d',
+      secondaryColor: '#332e2a', tertiaryColor: '#2d2c29',
+      lineColor: '#a8a294', clusterBkg: '#2d2c29', clusterBorder: '#45433e'
+    }
+  });
+
+  window.pgEnhance = (root = document) => {
+    // mermaid fences first (marked emits <pre><code class="language-mermaid">),
+    // so hljs never touches them
+    for (const code of root.querySelectorAll('pre code.language-mermaid')) {
+      const pre = code.parentElement;
+      const holder = document.createElement('pre');
+      holder.className = 'mermaid';
+      holder.textContent = code.textContent;
+      pre.replaceWith(holder);
+    }
+    mermaid.run({ querySelector: '.mermaid' }).catch(() => { /* bad diagram text: leave it */ });
+
+    for (const code of root.querySelectorAll('pre code')) {
+      if (!code.dataset.pgHl) { code.dataset.pgHl = '1'; hljs.highlightElement(code); }
+    }
+
+    // pr-playground: render the raw diff (window.PG_DIFF, injected by the
+    // assembler from SESSION/diff.patch) into #pg-diff, then attach Claude's
+    // note templates and a per-file comment box to each file section.
+    const target = document.getElementById('pg-diff');
+    if (window.PG_DIFF && target && !target.dataset.pgRendered) {
+      target.dataset.pgRendered = '1';
+      target.innerHTML = Diff2Html.html(window.PG_DIFF, {
+        drawFileList: true,
+        matching: 'lines',
+        colorScheme: document.documentElement.dataset.theme === 'light' ? 'light' : 'dark'
+      });
+      const fileOf = (wrapper) => (wrapper.querySelector('.d2h-file-name')?.textContent || '').trim();
+      const wrappers = [...target.querySelectorAll('.d2h-file-wrapper')];
+      for (const tpl of document.querySelectorAll('template[data-pg-note]')) {
+        const wrapper = wrappers.find((w) => fileOf(w).includes(tpl.dataset.file || ''));
+        const note = document.createElement('div');
+        note.className = 'pg-claude-note' + (tpl.dataset.warn !== undefined ? ' warn' : '');
+        note.innerHTML = '<span class="who">Claude:</span> ' + tpl.innerHTML;
+        const header = wrapper?.querySelector('.d2h-file-header');
+        if (header) header.after(note); else target.append(note);
+      }
+      if (!fileMode) {
+        for (const wrapper of wrappers) {
+          const btn = document.createElement('button');
+          btn.textContent = '\u{1F4AC}';
+          btn.title = 'Comment on this file';
+          btn.style.cssText = 'width:auto;margin:0 0 0 8px;padding:2px 8px;font-size:12px';
+          btn.addEventListener('click', () => {
+            let box = wrapper.querySelector('.pg-comment-box');
+            if (!box) {
+              box = document.createElement('div');
+              box.className = 'pg-comment-box';
+              box.innerHTML = '<textarea rows="2" placeholder="Comment on this file..."></textarea><button>Send</button>';
+              box.lastChild.addEventListener('click', () => {
+                const text = box.firstChild.value.trim();
+                if (!text) return;
+                pg.input(text, { file: fileOf(wrapper) });
+                box.firstChild.value = '';
+                box.hidden = true;
+              });
+              wrapper.querySelector('.d2h-file-header').after(box);
+            } else {
+              box.hidden = !box.hidden;
+            }
+            if (!box.hidden) box.querySelector('textarea').focus();
+          });
+          wrapper.querySelector('.d2h-file-header').append(btn);
+        }
+      }
+    }
+  };
+
+  // Quiz delegate: plain markup (.pg-quiz-opt with data-q/data-choice/
+  // data-correct); local reveal works standalone, only the send is skipped.
+  document.addEventListener('click', (event) => {
+    const btn = event.target.closest?.('.pg-quiz-opt');
+    if (!btn) return;
+    const quiz = btn.closest('.pg-quiz');
+    const correct = btn.dataset.correct === 'true';
+    if (quiz) {
+      quiz.classList.add('answered');
+      btn.classList.add(correct ? 'correct' : 'wrong');
+      const explain = quiz.querySelector('.pg-quiz-explain');
+      if (explain) explain.hidden = false;
+    }
+    if (window.pg && !fileMode) {
+      pg.action('answer', { questionId: btn.dataset.q || quiz?.id || '', choice: btn.dataset.choice || '', correct });
+    }
+  });
+
+  // Variant-note delegate (design-playground): .pg-variant-note with
+  // data-variant, an input and a button. data-pg-claude hides it in file mode.
+  document.addEventListener('click', (event) => {
+    const box = event.target.closest?.('.pg-variant-note');
+    if (box && event.target.tagName === 'BUTTON') {
+      const input = box.querySelector('input');
+      const text = input?.value.trim();
+      if (text && window.pg) { pg.input(text, box.dataset.variant || ''); input.value = ''; }
+    }
+  });
+  document.addEventListener('keydown', (event) => {
+    if (event.key !== 'Enter') return;
+    const box = event.target.closest?.('.pg-variant-note');
+    if (box && event.target.tagName === 'INPUT') {
+      const text = event.target.value.trim();
+      if (text && window.pg) { pg.input(text, box.dataset.variant || ''); event.target.value = ''; }
+    }
+  });
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', () => window.pgEnhance());
+  } else {
+    window.pgEnhance();
+  }
+})();
+</script>
+
+<!-- PG:SNIPPET -->
+
+</body>
+</html>

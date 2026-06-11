@@ -1,31 +1,34 @@
 <!-- BEGIN PG RUNTIME (embedded verbatim; do not edit by hand - see PROTOCOL.md) -->
 <style>
-  /* shared base (PROTOCOL.md): low-specificity defaults every template relies on;
-     a page overrides the palette with a plain :root { ... } block (opting out
-     of theming). Two paired palettes: warm dark (default) and warm light. */
-  html {
+  /* Shared palette (PROTOCOL.md): warm dark default + light via Pico's
+     data-theme. Pico defines its variables on :root/[data-theme] - these
+     overrides must match that specificity (and this stylesheet comes later in
+     the document, so equal specificity wins). */
+  :root, :root[data-theme="dark"] {
     --bg: #262624; --panel: #30302d; --border: #45433e;
     --text: #edeae3; --muted: #a8a294; --accent: #d97757; --accent-2: #8aa37b;
     --good: #8aa37b; --bad: #e0786a;
   }
-  html.pg-light {
+  :root[data-theme="light"] {
     --bg: #f0eee5; --panel: #faf9f5; --border: #dcd8cb;
     --text: #1f1e1d; --muted: #6e6a60; --accent: #c15f3c; --accent-2: #5e8b5a;
     --good: #5e8b5a; --bad: #bf4d43;
   }
-  * { box-sizing: border-box; }
-  .pg-theme-btn {
-    border: 1px solid #45433e; border-radius: 8px; background: transparent;
-    color: #d5d0c4; cursor: pointer; font: 13px/1 system-ui, sans-serif;
-    padding: 4px 8px; margin-left: 8px;
-  }
-  .pg-theme-btn:hover { border-color: #d97757; }
-  .pg-theme-float {
-    position: fixed; top: 12px; right: 12px; z-index: 9000; margin: 0;
-    background: var(--panel); color: var(--text); border-color: var(--border);
-    padding: 7px 10px;
+  :root, :root[data-theme="dark"], :root[data-theme="light"] {
+    --pico-background-color: var(--bg); --pico-color: var(--text);
+    --pico-primary: var(--accent); --pico-primary-background: var(--accent);
+    --pico-primary-border: var(--accent); --pico-primary-hover: var(--accent-2);
+    --pico-primary-hover-background: var(--accent-2);
+    --pico-muted-color: var(--muted); --pico-border-color: var(--border);
+    --pico-muted-border-color: var(--border);
+    --pico-card-background-color: var(--panel);
+    --pico-card-sectioning-background-color: var(--panel);
+    --pico-code-background-color: var(--panel);
+    --pico-form-element-background-color: var(--bg);
+    --pico-form-element-border-color: var(--border);
   }
 
+  [x-cloak] { display: none !important; }
   #pg-toast {
     position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%) translateY(80px);
     background: #222; color: #fff; border: 1px solid #444; border-radius: 8px;
@@ -41,106 +44,78 @@
   }
 
   /* ---- Claude sidebar (not a chat: latest note + choices only) ----
-     Claude-warm dark chrome: works against both light and dark pages. */
-  body.pg-sidebar-on { padding-left: 280px; --pg-sidebar-w: 280px; }
+     Fixed warm-dark chrome: works against both themes. */
+  body.pg-sidebar-on { padding-left: 280px; }
   #pg-sidebar {
     position: fixed; top: 0; left: 0; bottom: 0; width: 280px; z-index: 99997;
     background: #262624; border-right: 1px solid #3e3c38; color: #edeae3;
     font: 13.5px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif;
-    display: flex; flex-direction: column;
-    transition: transform .25s ease;
+    display: flex; flex-direction: column; transition: transform .25s ease;
   }
   #pg-sb-strip { height: 3px; background: transparent; flex: none; overflow: hidden; }
   #pg-sb-strip.on {
     background: linear-gradient(90deg, #d97757, #e8b08c, #d97757);
-    background-size: 200% 100%;
-    animation: pg-slide 1.2s linear infinite;
+    background-size: 200% 100%; animation: pg-slide 1.2s linear infinite;
   }
   @keyframes pg-slide { 0% { background-position: 0% 0; } 100% { background-position: -200% 0; } }
   .pg-sb-head {
     display: flex; align-items: center; gap: 8px; padding: 13px 16px 11px;
     border-bottom: 1px solid #3e3c38; flex: none;
   }
-  .pg-sb-head .pg-dot {
-    width: 9px; height: 9px; border-radius: 50%; background: #57544d; flex: none;
-    transition: background .25s ease;
+  .pg-sb-head .pg-dot { width: 9px; height: 9px; border-radius: 50%; background: #57544d; flex: none; }
+  #pg-sidebar.pg-busy .pg-sb-head .pg-dot { background: #d97757; animation: pg-pulse 1.1s ease-in-out infinite; }
+  @keyframes pg-pulse { 0%, 100% { opacity: .35; transform: scale(.8); } 50% { opacity: 1; transform: scale(1); } }
+  .pg-sb-head b { font: 600 13px Georgia, serif; letter-spacing: .04em; color: #b8b2a4; font-style: italic; }
+  #pg-sb-state { margin-left: auto; font-size: 11.5px; color: #a8a294; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 110px; }
+  .pg-theme-btn {
+    width: auto; border: 1px solid #45433e; border-radius: 8px; background: transparent;
+    color: #d5d0c4; cursor: pointer; font: 13px/1 system-ui, sans-serif; padding: 4px 8px; margin: 0;
   }
-  #pg-sidebar.pg-busy .pg-sb-head .pg-dot {
-    background: #d97757; animation: pg-pulse 1.1s ease-in-out infinite;
-  }
-  @keyframes pg-pulse {
-    0%, 100% { opacity: .35; transform: scale(.8); }
-    50% { opacity: 1; transform: scale(1); }
-  }
-  .pg-sb-head b {
-    font: 600 13px Georgia, "Times New Roman", serif; letter-spacing: .04em;
-    color: #b8b2a4; font-style: italic;
-  }
-  #pg-sb-state { margin-left: auto; font-size: 11.5px; color: #a8a294; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 130px; }
+  .pg-theme-btn:hover { border-color: #d97757; }
+  .pg-theme-float { position: fixed; top: 12px; right: 12px; z-index: 9000; background: var(--panel); color: var(--text); border-color: var(--border); padding: 7px 10px; }
   #pg-sb-body { flex: 1; overflow-y: auto; padding: 14px 14px 6px; }
-  #pg-sb-done {
-    display: none; text-align: center; color: #8aa37b; font-size: 13px; font-weight: 600;
-    margin: 0 0 10px;
-  }
-  #pg-sb-done.pg-show { display: block; animation: pg-pop .45s cubic-bezier(.2,1.6,.4,1); }
   #pg-sb-note {
-    display: none; background: #30302d; border: 1px solid #45433e; border-radius: 14px;
+    background: #30302d; border: 1px solid #45433e; border-radius: 14px;
     padding: 11px 13px; margin: 0 0 14px; font-size: 13.5px; color: #e3dfd5;
+    animation: pg-pop .45s cubic-bezier(.2,1.6,.4,1);
   }
-  #pg-sb-note.pg-show { display: block; }
-  #pg-sb-note.pg-pop { animation: pg-pop .45s cubic-bezier(.2,1.6,.4,1); }
-  @keyframes pg-pop {
-    0% { transform: scale(.92); opacity: 0; }
-    100% { transform: scale(1); opacity: 1; }
-  }
+  @keyframes pg-pop { 0% { transform: scale(.92); opacity: 0; } 100% { transform: scale(1); opacity: 1; } }
   #pg-sb-choices { display: flex; flex-direction: column; gap: 8px; margin: 0 0 14px; }
   #pg-sb-choices button {
-    display: block; width: 100%; text-align: left; padding: 10px 13px;
+    display: block; width: 100%; text-align: left; padding: 10px 13px; margin: 0;
     background: #332e2a; color: #f0e6dd; border: 1px solid #5c4a3d; border-radius: 14px;
     font: 600 13.5px/1.4 inherit; cursor: pointer;
-    transition: transform .12s ease, border-color .12s ease, background .12s ease;
+    transition: transform .12s ease, border-color .12s ease;
     opacity: 0; animation: pg-chip-in .3s ease forwards;
   }
-  @keyframes pg-chip-in {
-    0% { opacity: 0; transform: translateX(-10px); }
-    100% { opacity: 1; transform: translateX(0); }
-  }
-  #pg-sb-choices button:hover { transform: translateY(-2px); border-color: #d97757; background: #3b332c; }
+  @keyframes pg-chip-in { 0% { opacity: 0; transform: translateX(-10px); } 100% { opacity: 1; transform: translateX(0); } }
+  #pg-sb-choices button:hover { transform: translateY(-2px); border-color: #d97757; }
   #pg-sidebar.pg-busy #pg-sb-choices button,
   #pg-sidebar.pg-busy #pg-sb-actions button { pointer-events: none; opacity: .4; }
-  #pg-sb-actions {
-    display: flex; flex-wrap: wrap; gap: 6px; padding: 10px 14px;
-    border-top: 1px solid #3e3c38; flex: none;
-  }
+  #pg-sb-actions { display: flex; flex-wrap: wrap; gap: 6px; padding: 10px 14px; border-top: 1px solid #3e3c38; flex: none; }
   #pg-sb-actions:empty { display: none; }
   #pg-sb-actions button {
-    border: 1px solid #45433e; border-radius: 10px; padding: 7px 11px;
-    background: #2d2c29; color: #d5d0c4; font: 12.5px/1.3 system-ui, sans-serif;
-    cursor: pointer; transition: border-color .12s ease, transform .12s ease;
+    width: auto; border: 1px solid #45433e; border-radius: 10px; padding: 7px 11px; margin: 0;
+    background: #2d2c29; color: #d5d0c4; font: 12.5px/1.3 system-ui, sans-serif; cursor: pointer;
   }
-  #pg-sb-actions button:hover { border-color: #d97757; transform: translateY(-1px); }
+  #pg-sb-actions button:hover { border-color: #d97757; }
   #pg-sb-amend { display: flex; gap: 6px; padding: 10px 14px 13px; flex: none; }
   #pg-sb-amend input {
-    flex: 1; min-width: 0; background: #1f1e1c; color: #edeae3;
+    flex: 1; min-width: 0; background: #1f1e1c; color: #edeae3; margin: 0; height: auto;
     border: 1px solid #45433e; border-radius: 10px; padding: 8px 11px;
     font: 12.5px/1.4 system-ui, sans-serif; outline: none;
   }
   #pg-sb-amend input:focus { border-color: #d97757; }
   #pg-sb-amend input:disabled { opacity: .4; }
   #pg-sb-amend button {
-    border: 1px solid #45433e; border-radius: 10px; padding: 0 12px;
+    width: auto; border: 1px solid #45433e; border-radius: 10px; padding: 0 12px; margin: 0;
     background: #2d2c29; color: #d5d0c4; font: 14px system-ui, sans-serif; cursor: pointer;
   }
-  #pg-sb-amend button:hover { border-color: #d97757; }
-  #pg-sb-offline {
-    display: none; padding: 8px 14px; background: #3d3422; color: #d9b96a;
-    font-size: 12px; flex: none;
-  }
+  #pg-sb-offline { padding: 8px 14px; background: #3d3422; color: #d9b96a; font-size: 12px; flex: none; }
   #pg-sb-toggle {
-    display: none; position: fixed; left: 0; top: 14px; z-index: 99996;
+    display: none; position: fixed; left: 0; top: 14px; z-index: 99996; width: auto; margin: 0;
     border: 1px solid #3e3c38; border-left: none; border-radius: 0 10px 10px 0;
-    background: #262624; color: #edeae3; padding: 9px 12px; font: 15px system-ui, sans-serif;
-    cursor: pointer;
+    background: #262624; color: #edeae3; padding: 9px 12px; font: 15px system-ui, sans-serif; cursor: pointer;
   }
   @media (max-width: 760px) {
     body.pg-sidebar-on { padding-left: 0; }
@@ -149,580 +124,276 @@
     #pg-sb-toggle { display: block; }
   }
 
-  /* file mode: a standalone file shows content only, no Claude interaction.
-     data-pg-action elements are purely declarative senders - nothing local
-     to lose; shell-delegate widgets (quiz etc.) keep their local behavior. */
+  /* file mode: a standalone file shows content only. data-pg-action elements
+     are purely declarative senders; shell-delegate widgets keep their local
+     behavior (only the send is skipped). */
   body.pg-file #pg-actions,
   body.pg-file [data-pg-action],
   body.pg-file [data-pg-claude] { display: none !important; }
-
-  /* code blocks (PROTOCOL.md): <pre data-pg-code="js|html|css"> gets tokens + line numbers */
-  pre[data-pg-code] .pg-cl { display: block; }
-  pre[data-pg-code] .pg-lno {
-    display: inline-block; min-width: 2.2em; margin-right: 14px; text-align: right;
-    color: #5b6577; -webkit-user-select: none; user-select: none;
-  }
-  pre[data-pg-code] .pg-kw { color: #c792ea; }
-  pre[data-pg-code] .pg-str { color: #ecc48d; }
-  pre[data-pg-code] .pg-cm { color: #697098; font-style: italic; }
-  pre[data-pg-code] .pg-num { color: #f78c6c; }
 </style>
 <div id="pg-banner"></div>
 <div id="pg-toast"></div>
 <script>
-(function () {
+(() => {
   'use strict';
-  var pg = {};
-  window.pg = pg;
+  const pg = (window.pg = {});
+  const fileMode = location.protocol === 'file:';
+  let mode = null;          // 'api' | 'fallback' | null while probing
+  let htmlVersion = null;
+  let lastSeq = null;
+  let ended = false;
+  let pollFailures = 0;
+  let toastTimer = null;
 
-  var mode = null;             // 'api' | 'fallback' | null while detecting
-  var htmlVersion = null;      // last seen /api/status htmlVersion
-  var claudeSeq = null;        // last seen /api/status claude.seq
-  var pollFailures = 0;
-  var toastTimer = null;
-  var doneTimer = null;
-  var ended = false;           // set after this page sends action "done"
+  const $ = (id) => document.getElementById(id);
+  const store = () => window.Alpine?.store('pg');
 
-  /* ---------- UI helpers ---------- */
-
-  function toast(text) {
-    var el = document.getElementById('pg-toast');
-    if (!el) return;
+  const toast = (text) => {
+    const el = $('pg-toast');
     el.textContent = text;
     el.className = 'pg-show';
-    if (toastTimer) clearTimeout(toastTimer);
-    toastTimer = setTimeout(function () { el.className = ''; }, 2600);
-  }
-
-  function banner(text) {
-    var el = document.getElementById('pg-banner');
-    if (!el) return;
-    el.textContent = text;
-    el.style.display = text ? 'block' : 'none';
-  }
-
-  /* ---------- Claude sidebar (latest note + choices; deliberately not a chat) ---------- */
-
-  function el(id) { return document.getElementById(id); }
-
-  function buildSidebar() {
-    if (el('pg-sidebar')) return;
-    var sb = document.createElement('div');
-    sb.id = 'pg-sidebar';
-    sb.innerHTML =
-      '<div id="pg-sb-strip" aria-hidden="true"></div>' +
-      '<div class="pg-sb-head"><span class="pg-dot" aria-hidden="true"></span><b>Playground</b><span id="pg-sb-state" role="status">ready</span></div>' +
-      '<div id="pg-sb-offline"></div>' +
-      '<div id="pg-sb-body">' +
-        '<div id="pg-sb-done" aria-hidden="true">&#10003; Done</div>' +
-        '<div id="pg-sb-note" role="status" aria-live="polite"></div>' +
-        '<div id="pg-sb-choices"></div>' +
-      '</div>' +
-      '<div id="pg-sb-actions"></div>' +
-      '<div id="pg-sb-amend">' +
-        '<input id="pg-sb-amend-input" type="text" placeholder="Amend anything&hellip;">' +
-        '<button id="pg-sb-amend-send" title="Send">&#10148;</button>' +
-      '</div>';
-    document.body.appendChild(sb);
-    var toggle = document.createElement('button');
-    toggle.id = 'pg-sb-toggle';
-    toggle.setAttribute('aria-label', 'Toggle playground sidebar');
-    toggle.innerHTML = '&#9776;';
-    toggle.onclick = function () {
-      if (sb.className.indexOf('pg-open') !== -1) sb.className = sb.className.replace(/\s*pg-open/, '');
-      else sb.className += ' pg-open';
-    };
-    document.body.appendChild(toggle);
-    document.body.className += (document.body.className ? ' ' : '') + 'pg-sidebar-on';
-
-    // adopt the template's skill buttons
-    var actions = el('pg-actions');
-    var slot = el('pg-sb-actions');
-    if (actions) {
-      while (actions.firstChild) {
-        if (actions.firstChild.nodeType === 1) slot.appendChild(actions.firstChild);
-        else actions.removeChild(actions.firstChild);
-      }
-      if (actions.parentNode) actions.parentNode.removeChild(actions);
-    }
-
-    var input = el('pg-sb-amend-input');
-    function sendAmend() {
-      var text = input.value.replace(/^\s+|\s+$/g, '');
-      if (!text) return;
-      pg.input(text);
-      input.value = '';
-    }
-    el('pg-sb-amend-send').onclick = sendAmend;
-    input.onkeydown = function (event) { if (event.key === 'Enter') sendAmend(); };
-  }
-
-  function setBusyView(noteText) {
-    var sb = el('pg-sidebar');
-    if (!sb || ended) return;
-    if (sb.className.indexOf('pg-busy') === -1) sb.className += ' pg-busy';
-    el('pg-sb-strip').className = 'on';
-    el('pg-sb-state').textContent = 'working…';
-    // long progress notes go in the full-width card, not the tiny header label
-    if (noteText) renderNote(noteText, false);
-    el('pg-sb-done').className = '';
-  }
-
-  // The server exiting after `done` is the expected outcome, not a failure:
-  // stop polling and end calmly instead of degrading to the dead-server banner.
-  function endedView() {
-    ended = true;
-    if (pollTimer) clearTimeout(pollTimer);
-    var sb = el('pg-sidebar');
-    if (!sb) return;
-    sb.className = sb.className.replace(/\s*pg-busy/, '');
-    el('pg-sb-strip').className = '';
-    el('pg-sb-state').textContent = 'session ended';
-    renderChoices([]);
-    renderNote('Session ended — this page keeps working as a standalone file.', true);
-    var input = el('pg-sb-amend-input');
-    if (input) input.disabled = true;
-  }
-
-  function setIdleView(celebrate) {
-    var sb = el('pg-sidebar');
-    if (!sb) return;
-    sb.className = sb.className.replace(/\s*pg-busy/, '');
-    el('pg-sb-strip').className = '';
-    el('pg-sb-state').textContent = 'ready';
-    if (celebrate) {
-      var done = el('pg-sb-done');
-      done.className = 'pg-show';
-      if (doneTimer) clearTimeout(doneTimer);
-      doneTimer = setTimeout(function () { done.className = ''; }, 1600);
-    }
-  }
-
-  function renderNote(note, animate) {
-    var card = el('pg-sb-note');
-    if (!card) return;
-    if (note) {
-      card.textContent = note;
-      card.className = 'pg-show' + (animate ? ' pg-pop' : '');
-    } else {
-      card.className = '';
-    }
-  }
-
-  function renderChoices(choices) {
-    var host = el('pg-sb-choices');
-    if (!host) return;
-    host.innerHTML = '';
-    if (!choices || !choices.length) return;
-    for (var i = 0; i < choices.length; i++) {
-      (function (choice, idx) {
-        var b = document.createElement('button');
-        b.textContent = choice.label;
-        b.style.animationDelay = (idx * 70) + 'ms';
-        b.onclick = function () {
-          setBusyView();
-          if (typeof choice.action === 'string') pg.action(choice.action, choice.data);
-          else pg.input(choice.text);
-        };
-        host.appendChild(b);
-      })(choices[i], i);
-    }
-  }
-
-  // Driven by the `claude` object on every /api/status poll (PROTOCOL.md).
-  function renderClaudeStatus(claude) {
-    if (!claude || typeof claude.seq !== 'number') return;
-    if (claude.seq === claudeSeq) return;
-    var first = (claudeSeq === null); // first status after load: render silently
-    claudeSeq = claude.seq;
-    if (claude.state === 'working') {
-      setBusyView(claude.note);
-      renderChoices([]); // user acted or Claude is busy: stale choices disappear
-    } else {
-      setIdleView(!first);
-      renderNote(claude.note, !first);
-      renderChoices(claude.choices);
-    }
-  }
-
-  /* ---------- theming (PROTOCOL.md "Themes") ---------- */
-
-  function applyTheme(light) {
-    var root = document.documentElement;
-    var cls = root.className.replace(/\s*pg-light/, '');
-    root.className = light ? (cls ? cls + ' ' : '') + 'pg-light' : cls;
-    var btn = document.getElementById('pg-theme-toggle');
-    if (btn) btn.innerHTML = light ? '&#9790;' : '&#9728;'; // shows what a click switches TO
-    try { localStorage.setItem('pg-theme', light ? 'light' : 'dark'); } catch (e) { /* private mode */ }
-  }
-
-  pg.theme = function (light) { applyTheme(!!light); };
-
-  function initTheme() {
-    var pref = null;
-    try { pref = localStorage.getItem('pg-theme'); } catch (e) { /* private mode */ }
-    var light;
-    if (pref === 'light') light = true;
-    else if (pref === 'dark') light = false;
-    else light = !!(window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches);
-
-    var btn = document.createElement('button');
-    btn.id = 'pg-theme-toggle';
-    btn.className = 'pg-theme-btn';
-    btn.setAttribute('aria-label', 'Toggle dark mode');
-    btn.onclick = function () {
-      applyTheme(document.documentElement.className.indexOf('pg-light') === -1);
-    };
-    var head = document.querySelector('.pg-sb-head');
-    if (head) head.appendChild(btn);
-    else { btn.className += ' pg-theme-float'; document.body.appendChild(btn); }
-    applyTheme(light);
-  }
-
-  /* ---------- code highlighting (PROTOCOL.md "Code blocks") ---------- */
-
-  function pgEscapeHtml(s) {
-    return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-  }
-
-  // Patterns run on HTML-escaped text; cls maps capture group -> token class.
-  var PG_LANGS = {
-    js: {
-      re: /(\/\/[^\n]*|\/\*[\s\S]*?\*\/)|("(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|`(?:[^`\\]|\\[\s\S])*`)|\b(function|var|let|const|if|else|for|while|do|return|new|delete|typeof|instanceof|try|catch|finally|throw|switch|case|break|continue|default|in|of|this|class|extends|null|undefined|true|false)\b|(\b\d[\w.]*\b)/g,
-      cls: ['cm', 'str', 'kw', 'num']
-    },
-    html: {
-      re: /(&lt;!--[\s\S]*?--&gt;)|(&lt;\/?[a-zA-Z][\s\S]*?&gt;)|("[^"\n]*")/g,
-      cls: ['cm', 'kw', 'str']
-    },
-    css: {
-      re: /(\/\*[\s\S]*?\*\/)|("[^"\n]*"|'[^'\n]*')|([.#@]?[A-Za-z_][\w-]*(?=[^{}]*\{))|(\b\d[\w.%]*)/g,
-      cls: ['cm', 'str', 'kw', 'num']
-    }
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => (el.className = ''), 2600);
   };
 
-  function pgHighlightOne(pre) {
-    if (pre.className.indexOf('pg-code') !== -1) return; // already enhanced
-    var lang = pre.getAttribute('data-pg-code');
-    var src = (pre.textContent || '').replace(/^\n+/, '').replace(/\s+$/, '');
-    var out = pgEscapeHtml(src);
-    var spec = PG_LANGS[lang];
-    if (spec) {
-      out = out.replace(spec.re, function () {
-        var cls = null;
-        for (var g = 1; g < arguments.length - 2; g++) {
-          if (arguments[g] !== undefined) { cls = spec.cls[g - 1]; break; }
-        }
-        if (!cls) return arguments[0];
-        // re-wrap per line so multi-line tokens survive the line split below
-        var parts = arguments[0].split('\n');
-        for (var p = 0; p < parts.length; p++) {
-          parts[p] = '<span class="pg-' + cls + '">' + parts[p] + '</span>';
-        }
-        return parts.join('\n');
-      });
-    }
-    var lines = out.split('\n');
-    var start = parseInt(pre.getAttribute('data-pg-start'), 10) || 1;
-    var html = '';
-    for (var i = 0; i < lines.length; i++) {
-      html += '<span class="pg-cl"><span class="pg-lno">' + (start + i) + '</span>' + (lines[i] || ' ') + '</span>';
-    }
-    pre.className += (pre.className ? ' ' : '') + 'pg-code';
-    pre.innerHTML = html;
-  }
+  /* ---------- transport (mirrors the wire 1:1, PROTOCOL.md) ---------- */
 
-  pg.highlight = function () {
-    var blocks = document.querySelectorAll('pre[data-pg-code]');
-    for (var i = 0; i < blocks.length; i++) pgHighlightOne(blocks[i]);
-  };
+  const formatForPrompt = (msg) => [
+    '[playground feedback]',
+    `type: ${msg.type}`,
+    ...(msg.action ? [`action: ${msg.action}`] : []),
+    ...(msg.text ? [`text: ${msg.text}`] : []),
+    ...(msg.target ? [`target: ${typeof msg.target === 'string' ? msg.target : JSON.stringify(msg.target)}`] : []),
+    ...(msg.data && Object.keys(msg.data).length ? [`data: ${JSON.stringify(msg.data)}`] : [])
+  ].join('\n');
 
-  /* ---------- transport ---------- */
-
-  function makeNonce() {
-    return 'n' + Date.now().toString(36) + Math.random().toString(36).slice(2, 10);
-  }
-
-  function post(path, body, ok, fail) {
-    var xhr = new XMLHttpRequest();
-    xhr.open('POST', path, true);
-    xhr.setRequestHeader('Content-Type', 'application/json');
-    xhr.onreadystatechange = function () {
-      if (xhr.readyState !== 4) return;
-      if (xhr.status >= 200 && xhr.status < 300) { if (ok) ok(xhr.responseText); }
-      else { if (fail) fail(xhr.status); }
-    };
-    xhr.onerror = function () { if (fail) fail(0); };
-    xhr.send(JSON.stringify(body));
-  }
-
-  function get(path, ok, fail, timeoutMs) {
-    var xhr = new XMLHttpRequest();
-    var settled = false; // a timed-out xhr also reaches readyState 4: report once
-    function done(success, payload) {
-      if (settled) return;
-      settled = true;
-      if (success) { if (ok) ok(payload); }
-      else { if (fail) fail(payload); }
-    }
-    xhr.open('GET', path, true);
-    if (timeoutMs) {
-      xhr.timeout = timeoutMs;
-      xhr.ontimeout = function () { done(false, -1); };
-    }
-    xhr.onreadystatechange = function () {
-      if (xhr.readyState !== 4) return;
-      if (xhr.status >= 200 && xhr.status < 300) done(true, xhr.responseText);
-      else done(false, xhr.status);
-    };
-    xhr.onerror = function () { done(false, 0); };
-    xhr.send();
-  }
-
-  /* ---------- clipboard fallback (copy-to-prompt mode) ---------- */
-
-  function copyText(text, done) {
-    if (navigator.clipboard && navigator.clipboard.writeText) {
-      navigator.clipboard.writeText(text).then(function () { done(true); },
-        function () { legacyCopy(text, done); });
-    } else {
-      legacyCopy(text, done);
-    }
-  }
-
-  function legacyCopy(text, done) {
-    var ta = document.createElement('textarea');
-    ta.value = text;
-    ta.style.position = 'fixed';
-    ta.style.opacity = '0';
-    document.body.appendChild(ta);
-    ta.select();
-    var ok = false;
-    try { ok = document.execCommand('copy'); } catch (e) { ok = false; }
-    document.body.removeChild(ta);
-    done(ok);
-  }
-
-  function formatForPrompt(msg) {
-    var lines = ['[playground feedback]', 'type: ' + msg.type];
-    if (msg.action) lines.push('action: ' + msg.action);
-    if (msg.text) lines.push('text: ' + msg.text);
-    if (msg.target) lines.push('target: ' + (typeof msg.target === 'string' ? msg.target : JSON.stringify(msg.target)));
-    if (msg.data && Object.keys(msg.data).length) lines.push('data: ' + JSON.stringify(msg.data));
-    return lines.join('\n');
-  }
-
-  /* ---------- public API ---------- */
-
-  pg.send = function (type, payload) {
-    payload = payload || {};
-    var msg = {
-      type: type,
-      text: payload.text || undefined,
-      target: payload.target || undefined,
-      action: payload.action || undefined,
-      data: payload.data || undefined,
-      nonce: makeNonce()
-    };
+  pg.send = (type, payload = {}) => {
+    const msg = { type, ...payload };
     if (mode === 'api') {
-      post('/api/message', msg, function () {
-        if (type === 'action' && msg.action === 'done') endedView(); // server exit is expected now
-        else setBusyView(); // optimistic: server flips to working on accept anyway
-      }, function () {
-        // a failed send only toasts - degrade-to-fallback is decided by the
-        // status poll alone, so its consecutive-failure counter stays a pure
-        // signal (polls reset it every second while the server is healthy)
-        toast('Could not reach the playground server');
-      });
+      fetch('/api/message', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(msg) })
+        .then((r) => {
+          if (!r.ok) throw new Error();
+          if (type === 'action' && msg.action === 'done') endedView(); // server exit is expected now
+          else setWorking(); // optimistic: the server flips to working on accept anyway
+        })
+        .catch(() => toast('Could not reach the playground server'));
     } else {
-      copyText(formatForPrompt(msg), function (ok) {
-        toast(ok ? 'Copied — paste it into Claude Code' : 'Copy failed — select and copy manually');
-      });
+      navigator.clipboard?.writeText(formatForPrompt(msg)).then(
+        () => toast('Copied — paste it into Claude Code'),
+        () => toast('Copy failed — select and copy manually')
+      ) ?? toast('Clipboard unavailable');
     }
   };
+  pg.input = (text, target) => pg.send('user-input', { text, ...(target !== undefined && { target }) });
+  pg.action = (action, data) => pg.send('action', { action, ...(data !== undefined && { data }) });
+  pg.mode = () => mode;
+  pg.formatForPrompt = formatForPrompt;
 
-  // The whole send surface mirrors the wire 1:1 (PROTOCOL.md /api/message):
-  // two functions, two message types.
-  pg.input = function (text, target) { pg.send('user-input', { text: text, target: target }); };
-  pg.action = function (action, data) { pg.send('action', { action: action, data: data }); };
-  pg.mode = function () { return mode; };
-
-  // Declarative wiring (PROTOCOL.md Browser helper): any element carrying
-  // data-pg-action sends without inline JS; nearest such ancestor wins.
-  // File mode hides these elements entirely, so no mode check is needed here.
-  function findPgAction(node) {
-    while (node && node.getAttribute) {
-      if (node.getAttribute('data-pg-action')) return node;
-      node = node.parentNode;
-    }
-    return null;
-  }
-
-  document.addEventListener('click', function (event) {
-    var node = findPgAction(event.target);
+  // Declarative wiring: any [data-pg-action] element sends without inline JS;
+  // nearest ancestor wins. File mode hides these elements entirely.
+  document.addEventListener('click', (event) => {
+    const node = event.target.closest?.('[data-pg-action]');
     if (!node || ended) return;
-    var sb = el('pg-sidebar');
-    if (sb && sb.className.indexOf('pg-busy') !== -1) return; // send in flight
-    var data;
-    var raw = node.getAttribute('data-pg-data');
+    if (mode === 'api' && store()?.state === 'working') return; // send in flight
+    let data;
+    const raw = node.getAttribute('data-pg-data');
     if (raw) {
-      try {
-        data = JSON.parse(raw);
-      } catch (e) {
-        data = undefined;
-        if (window.console && console.warn) console.warn('pg: invalid data-pg-data JSON ignored', raw);
-      }
+      try { data = JSON.parse(raw); }
+      catch { console.warn('pg: invalid data-pg-data JSON ignored', raw); }
     }
     pg.action(node.getAttribute('data-pg-action'), data);
   });
-  pg.takeText = function (id) {
-    var n = document.getElementById(id);
-    if (!n) return '';
-    var t = (n.value || '').replace(/^\s+|\s+$/g, '');
-    n.value = '';
-    return t;
+
+  /* ---------- theming (Pico data-theme + warm palette above) ---------- */
+
+  pg.theme = (light) => {
+    const toLight = light ?? document.documentElement.dataset.theme !== 'light';
+    document.documentElement.dataset.theme = toLight ? 'light' : 'dark';
+    const btn = $('pg-theme-toggle');
+    if (btn) btn.textContent = toLight ? '☾' : '☀'; // shows what a click switches TO
+    try { localStorage.setItem('pg-theme', toLight ? 'light' : 'dark'); } catch { /* private mode */ }
   };
-  pg.formatForPrompt = formatForPrompt; // exposed for smoke-test coverage
 
-  /* ---------- live reload + state restore ---------- */
-
-  function saveState() {
-    try {
-      var state = { scrollX: window.scrollX || 0, scrollY: window.scrollY || 0, inputs: {}, count: 0 };
-      var els = document.querySelectorAll('input, textarea, select');
-      state.count = els.length;
-      for (var i = 0; i < els.length; i++) {
-        var item = els[i];
-        var key = item.id || ('idx' + i);
-        if (item.type === 'checkbox' || item.type === 'radio') state.inputs[key] = item.checked;
-        else state.inputs[key] = item.value;
-      }
-      sessionStorage.setItem('pg-state', JSON.stringify(state));
-    } catch (e) { /* sessionStorage unavailable: lose state, not the reload */ }
+  function initTheme(float) {
+    let pref = null;
+    try { pref = localStorage.getItem('pg-theme'); } catch { /* private mode */ }
+    const light = pref ? pref === 'light' : !!matchMedia?.('(prefers-color-scheme: light)').matches;
+    const btn = document.createElement('button');
+    btn.id = 'pg-theme-toggle';
+    btn.className = 'pg-theme-btn' + (float ? ' pg-theme-float' : '');
+    btn.setAttribute('aria-label', 'Toggle dark mode');
+    btn.addEventListener('click', () => pg.theme());
+    (float ? document.body : document.querySelector('.pg-sb-head')).appendChild(btn);
+    pg.theme(light);
   }
 
-  function restoreState() {
-    var raw;
-    try { raw = sessionStorage.getItem('pg-state'); } catch (e) { return; }
-    if (!raw) return;
-    try {
-      var state = JSON.parse(raw);
-      sessionStorage.removeItem('pg-state');
-      var els = document.querySelectorAll('input, textarea, select');
-      // positional idx* keys are only trustworthy when the reload did not
-      // change the input list (the reload usually happens because Claude
-      // edited the page) - id-keyed inputs always restore
-      var sameShape = !('count' in state) || state.count === els.length;
-      for (var i = 0; i < els.length; i++) {
-        var item = els[i];
-        if (!item.id && !sameShape) continue;
-        var key = item.id || ('idx' + i);
-        if (!(key in state.inputs)) continue;
-        if (item.type === 'checkbox' || item.type === 'radio') item.checked = !!state.inputs[key];
-        else item.value = state.inputs[key];
-      }
-      window.scrollTo(state.scrollX || 0, state.scrollY || 0);
-    } catch (e) { /* corrupt state: ignore */ }
-  }
+  /* ---------- sidebar (Alpine component over the status store) ---------- */
 
-  function registerFailure() {
-    pollFailures++;
-    if (pollFailures >= 5 && mode === 'api') {
-      mode = 'fallback';
-      banner('Playground server stopped — sends now copy feedback to your clipboard instead.');
-      var off = el('pg-sb-offline');
-      if (off) { off.textContent = 'Offline — sends copy to clipboard'; off.style.display = 'block'; }
-      setIdleView(false);
+  // Alpine's inlined cdn build starts itself in a microtask right after its
+  // own script tag - long before this snippet runs - so alpine:init has
+  // usually ALREADY fired here. Register directly when Alpine exists.
+  const registerStore = () => {
+    Alpine.store('pg', {
+      state: 'idle', note: '', choices: [], seq: 0, ended: false, offline: false,
+      choose(c) {
+        this.state = 'working';
+        if (typeof c.action === 'string') pg.action(c.action, c.data);
+        else pg.input(c.text);
+      },
+      amend() {
+        const input = $('pg-sb-amend-input');
+        const text = input.value.trim();
+        if (text) { pg.input(text); input.value = ''; }
+      }
+    });
+  };
+  if (window.Alpine?.store) registerStore();
+  else document.addEventListener('alpine:init', registerStore);
+
+  function buildSidebar() {
+    const sb = document.createElement('div');
+    sb.id = 'pg-sidebar';
+    sb.setAttribute('x-data', '');
+    sb.setAttribute(':class', `{'pg-busy': $store.pg.state === 'working' && !$store.pg.ended}`);
+    sb.innerHTML = `
+      <div id="pg-sb-strip" aria-hidden="true" :class="$store.pg.state === 'working' && !$store.pg.ended ? 'on' : ''"></div>
+      <div class="pg-sb-head"><span class="pg-dot" aria-hidden="true"></span><b>Playground</b>
+        <span id="pg-sb-state" role="status" x-text="$store.pg.ended ? 'session ended' : ($store.pg.state === 'working' ? 'working…' : 'ready')"></span>
+      </div>
+      <div id="pg-sb-offline" x-show="$store.pg.offline" x-cloak>Offline — sends copy to clipboard</div>
+      <div id="pg-sb-body">
+        <div id="pg-sb-note" role="status" aria-live="polite" x-show="$store.pg.note" x-text="$store.pg.note" :key="$store.pg.seq"></div>
+        <div id="pg-sb-choices">
+          <template x-for="(c, i) in $store.pg.choices" :key="$store.pg.seq + '-' + i">
+            <button :style="\`animation-delay:\${i * 70}ms\`" x-text="c.label" @click="$store.pg.choose(c)"></button>
+          </template>
+        </div>
+      </div>
+      <div id="pg-sb-actions"></div>
+      <div id="pg-sb-amend">
+        <input id="pg-sb-amend-input" type="text" placeholder="Amend anything…"
+               :disabled="$store.pg.ended" @keydown.enter="$store.pg.amend()">
+        <button title="Send" @click="$store.pg.amend()">➤</button>
+      </div>`;
+    document.body.appendChild(sb);
+
+    const toggle = document.createElement('button');
+    toggle.id = 'pg-sb-toggle';
+    toggle.setAttribute('aria-label', 'Toggle playground sidebar');
+    toggle.innerHTML = '&#9776;';
+    toggle.addEventListener('click', () => sb.classList.toggle('pg-open'));
+    document.body.appendChild(toggle);
+    document.body.classList.add('pg-sidebar-on');
+
+    // adopt the shell's skill buttons
+    const actions = $('pg-actions');
+    if (actions) {
+      $('pg-sb-actions').append(...[...actions.children]);
+      actions.remove();
     }
   }
 
-  function canLongPoll() {
-    return !document.hidden && htmlVersion !== null && claudeSeq !== null;
+  const setWorking = () => { const s = store(); if (!ended && s) { s.state = 'working'; s.choices = []; } };
+
+  // The server exiting after `done` is the expected outcome, not a failure.
+  function endedView() {
+    ended = true;
+    const s = store();
+    s.ended = true;
+    s.state = 'idle';
+    s.choices = [];
+    s.note = 'Session ended — this page keeps working as a standalone file.';
   }
 
-  function pollStatus() {
+  function degrade() {
+    mode = 'fallback';
+    $('pg-banner').textContent = 'Playground server stopped — sends now copy feedback to your clipboard instead.';
+    $('pg-banner').style.display = 'block';
+    const s = store();
+    s.offline = true;
+    s.state = 'idle';
+  }
+
+  /* ---------- live content refresh (idiomorph, PROTOCOL.md) ---------- */
+
+  async function refreshContent() {
+    const fresh = new DOMParser()
+      .parseFromString(await (await fetch('/')).text(), 'text/html')
+      .getElementById('pg-content-root');
+    const root = $('pg-content-root');
+    if (!fresh || !root) { location.reload(); return; }
+    Alpine.destroyTree(root);
+    Idiomorph.morph(root, fresh);
+    // Re-execute content scripts (imperative d3/Chart.js setups; PG_DIFF).
+    for (const s of root.querySelectorAll('script')) {
+      const copy = document.createElement('script');
+      copy.textContent = s.textContent;
+      s.replaceWith(copy);
+    }
+    Alpine.initTree(root);
+    window.pgEnhance?.(root);
+  }
+
+  /* ---------- status polling (~500 ms; PROTOCOL.md) ---------- */
+
+  async function poll() {
     if (mode !== 'api' || ended) return;
-    // a visible tab holds one long-poll (PROTOCOL.md: the server answers on
-    // change, or with the unchanged status after ~25 s); hidden tabs use a
-    // plain slow poll so they never occupy a parked slot
-    var wait = canLongPoll();
-    var url = wait
-      ? '/api/status?wait=1&since=' + encodeURIComponent(htmlVersion + ':' + claudeSeq)
-      : '/api/status';
-    get(url, function (body) {
+    try {
+      const st = await (await fetch('/api/status')).json();
       pollFailures = 0;
-      var status;
-      try { status = JSON.parse(body); } catch (e) { return scheduleNextPoll(1000); }
-      if (htmlVersion === null) {
-        htmlVersion = status.htmlVersion;
-      } else if (status.htmlVersion !== htmlVersion) {
-        saveState();
-        location.reload();
-        return;
+      if (htmlVersion === null) htmlVersion = st.htmlVersion;
+      else if (st.htmlVersion !== htmlVersion) {
+        htmlVersion = st.htmlVersion;
+        await refreshContent();
       }
-      renderClaudeStatus(status.claude);
-      scheduleNextPoll();
-    }, function () {
-      registerFailure();
-      scheduleNextPoll(1000); // a dead server still hits 5 failures in ~5 s
-    }, wait ? 35000 : 0); // client timeout above the server's park timeout
+      if (st.claude && st.claude.seq !== lastSeq) {
+        lastSeq = st.claude.seq;
+        Object.assign(store(), {
+          state: st.claude.state, note: st.claude.note,
+          choices: st.claude.choices, seq: st.claude.seq
+        });
+      }
+    } catch {
+      if (++pollFailures >= 5 && mode === 'api') degrade();
+    }
+    if (mode === 'api' && !ended) setTimeout(poll, 500);
   }
 
-  var pollTimer = null;
-  function scheduleNextPoll(delayMs) {
-    if (mode !== 'api' || ended) return;
-    if (pollTimer) clearTimeout(pollTimer);
-    if (delayMs === undefined) {
-      // hidden tabs back off to 5 s (visibilitychange below polls immediately
-      // on return); a visible long-poll re-issues at once - the server does
-      // the waiting; without long-poll context yet, pace at 1 s
-      delayMs = document.hidden ? 5000 : (canLongPoll() ? 0 : 1000);
-    }
-    pollTimer = setTimeout(pollStatus, delayMs);
-  }
-
-  document.addEventListener('visibilitychange', function () {
-    if (!document.hidden && mode === 'api' && !ended) {
-      if (pollTimer) clearTimeout(pollTimer);
-      pollStatus();
-    }
-  });
-
-  /* ---------- mode detection ---------- */
+  /* ---------- init ---------- */
 
   function init() {
-    restoreState();
-    pg.highlight(); // content enhancement: runs in every mode, including file:
-    if (location.protocol === 'file:') {
+    if (fileMode) {
       mode = 'fallback';
-      if (document.body && document.body.className.indexOf('pg-file') === -1) {
-        document.body.className += (document.body.className ? ' ' : '') + 'pg-file';
-      }
-      initTheme(); // theming is content chrome: stays available standalone
+      document.body.classList.add('pg-file');
+      initTheme(true); // theming is content chrome: stays available standalone
       return;
     }
     buildSidebar();
-    initTheme();
-    get('/api/status', function (body) {
-      mode = 'api';
-      var status = null;
-      try { status = JSON.parse(body); } catch (e) { /* keep nulls */ }
-      htmlVersion = status ? status.htmlVersion : null;
-      if (status) renderClaudeStatus(status.claude);
-      scheduleNextPoll();
-    }, function () {
-      mode = 'fallback';
-      banner('No playground server detected — sends copy feedback to your clipboard.');
-      var off = el('pg-sb-offline');
-      if (off) { off.textContent = 'Offline — sends copy to clipboard'; off.style.display = 'block'; }
-    });
+    initTheme(false);
+    fetch('/api/status')
+      .then((r) => r.json())
+      .then((st) => {
+        // From here on the server IS reachable: a render hiccup must not
+        // masquerade as "no server detected".
+        mode = 'api';
+        htmlVersion = st.htmlVersion;
+        try {
+          if (st.claude) {
+            lastSeq = st.claude.seq;
+            Object.assign(store(), { state: st.claude.state, note: st.claude.note, choices: st.claude.choices, seq: st.claude.seq });
+          }
+        } catch (e) { console.warn('pg: initial status render failed', e); }
+        setTimeout(poll, 500);
+      })
+      .catch(() => {
+        mode = 'fallback';
+        $('pg-banner').textContent = 'No playground server detected — sends copy feedback to your clipboard.';
+        $('pg-banner').style.display = 'block';
+      });
   }
 
-  if (document.readyState === 'loading') {
-    document.addEventListener('DOMContentLoaded', init);
-  } else {
-    init();
-  }
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
+  else init();
 })();
 </script>
 <!-- END PG RUNTIME -->

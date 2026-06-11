@@ -11,7 +11,7 @@ node commands through the Bash tool (single-quoted JSON arguments are safe there
 ## 1. Start (one call)
 
 ```
-node "RUNTIME/start.js" --dir "SESSION" --shell "${CLAUDE_PLUGIN_ROOT}/skills/<skill>/shell.html" --title "<short page title>"
+node "RUNTIME/playground.js" start --dir "SESSION" --title "<short page title>"
 ```
 
 Prints `PLAYGROUND READY|REUSED http://127.0.0.1:<port>/`. On exit 1 it prints
@@ -19,28 +19,34 @@ why: report that to the user and stop.
 
 ## 2. Write the content
 
-Write your page content to `SESSION/content.html` — an HTML **fragment**, no
-`<html>/<head>/<body>`. The server wraps it in the skill's shell and hot-reloads
-the user's browser on every save. There is no build command, ever: iterating
-means a small, targeted **Edit** of `content.html`.
+Write `SESSION/content.md` (prose-heavy pages — lessons, explanations) **or**
+`SESSION/content.html` (layout/interaction-heavy pages). Markdown is rendered
+server-side and inline HTML passes through, so `.md` can embed any widget
+markup. `.md` wins if both files exist — delete the other when switching. The
+server wraps your content and live-updates the user's browser on every save
+(scroll and inputs survive). There is no build command: iterating means a
+small, targeted **Edit**.
 
-- Fully self-contained: inline CSS/JS, data-URI images, no external URLs.
-  Never embed secrets, tokens, or environment values.
-- Wire your own controls declaratively — no JS needed:
-  `<button data-pg-action="<name>" data-pg-data='{"k":"v"}'>...</button>`
-  sends you an `action` message on click. Anything else that exists only to
-  talk to you gets `data-pg-claude`. (Both are hidden when the page is opened
-  as a plain file.) Never add your own chat box or feedback bar — the runtime
-  sidebar provides free text.
-- Communicate visually, optimize for engagement: visible state changes on
-  every click, progress that fills, results that animate in. Inline SVG/canvas
-  is preferred for simple visuals; for data-driven charts just use d3 in a
-  `<script>` — the server inlines the vendored build automatically.
-- Code samples: `<pre data-pg-code="js|html|css">` with plain escaped text —
-  the runtime highlights and numbers them. Never hand-roll span coloring.
-- Color through the shared variables (`--bg --panel --border --text --muted
-  --accent --accent-2 --good --bad`); pair extra colors with an
-  `html.pg-light { ... }` override; never add your own theme switch.
+The page platform — always available, no imports, no setup:
+
+- **Interactivity**: Alpine attributes — `x-data`, `x-model`, `x-show`,
+  `x-on`/`@click`, `x-text`. Avoid hand-rolled `<script>` blocks; reach for a
+  script only when Alpine genuinely cannot express it.
+- **Styling**: semantic HTML renders styled (Pico) — headings, buttons, forms,
+  tables, `<article>` cards. Write CSS only for bespoke visuals, coloring via
+  the shared palette (`--bg --panel --border --text --muted --accent
+  --accent-2 --good --bad`). Never add your own theme switch.
+- **Diagrams**: a fenced ```` ```mermaid ```` block (or `<pre class="mermaid">`).
+- **Charts**: `<canvas>` + a small `new Chart(...)` config script. d3 is loaded
+  too — use it only for bespoke visualizations Chart.js cannot do.
+- **Code samples**: fenced blocks (md) or `<pre><code class="language-js">`.
+- **Talk-to-you controls**: `<button data-pg-action="<name>"
+  data-pg-data='{"k":"v"}'>` sends you an `action` message. Anything else
+  whose only purpose is talking to you gets `data-pg-claude`. (Both are hidden
+  when the page is opened as a plain file.) Never add your own chat box or
+  feedback bar — the runtime sidebar provides free text.
+- Fully self-contained: no external URLs, data-URI images, **never** secrets,
+  tokens, or environment values.
 
 ## 3. Print the URL
 
@@ -52,7 +58,7 @@ to open it; their browser feedback comes to you, no typing needed here.
 End every working turn with ONE background Bash call (`run_in_background: true`):
 
 ```
-node "RUNTIME/watch.js" --dir "SESSION" --timeout 600 --note "<one line: what changed>" --choices '[{"label":"...","action":"<name>"},{"label":"...","text":"<sent as if the user typed it>"}]'
+node "RUNTIME/playground.js" watch --dir "SESSION" --timeout 600 --note "<one line: what changed>" --choices '[{"label":"...","action":"<name>"},{"label":"...","text":"<sent as if the user typed it>"}]'
 ```
 
 This posts your note plus **2–4 concrete next-step choices** to the sidebar,
@@ -73,18 +79,15 @@ Process in `id` order; collapse consecutive `user-input` into one edit pass; a
 
 | `type` | You do |
 |---|---|
-| `user-input` | Small targeted Edit of `content.html` addressing `text` (scoped to `target` when present). Never a full rewrite. Skills may override what it means. |
+| `user-input` | Small targeted Edit of the content file addressing `text` (scoped to `target` when present). Never a full rewrite. Skills may override what it means. |
 | `action` | Run the skill's handler for `msg.action` with `msg.data`. Reserved names: `regenerate` → **never regenerate silently**, ask first (AskUserQuestion: Regenerate / Just tweak / Cancel) — the same rule applies when YOU judge a `user-input` needs a structural rewrite; `done` → section 6. |
-
-During long work (>~15 s), post intermediate progress so the strip stays honest:
-`node "RUNTIME/status.js" --dir "SESSION" --state working --note "..."`.
 
 ## 6. End
 
 On `done`, the user saying stop, or a check-in decision:
 
 ```
-node "RUNTIME/status.js" --dir "SESSION" --end
+node "RUNTIME/playground.js" end --dir "SESSION"
 ```
 
 Then give the skill's session summary and mention that
@@ -94,9 +97,9 @@ controls are hidden — a pure content artifact, ready to share).
 ## Notes
 
 - One server per project; a second skill in the same project just takes over
-  the page (live reload swaps it into the user's open tab).
-- After a context compaction: re-read `SESSION/content.html` (plus the skill's
-  state file, if any) to recover where you were.
+  the page (the open tab updates in place).
+- After a context compaction: re-read the SESSION content file (plus the
+  skill's state file, if any) to recover where you were.
 - CLI input mid-session takes priority over pending browser messages, but never
   lose the browser messages: the watcher only advances its cursor when they are
   delivered to you.

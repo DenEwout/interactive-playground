@@ -13,25 +13,17 @@ Build an interactive HTML playground for: **$ARGUMENTS**
 First read `${CLAUDE_PLUGIN_ROOT}/runtime/LOOP.md` and follow its session
 lifecycle exactly. This file only adds what is specific to this skill.
 
-## The shell provides
-
-Start with `--shell "${CLAUDE_PLUGIN_ROOT}/skills/interactive-playground/shell.html"`.
-Your content renders inside a centered 960px `<main id="pg-content">` with the
-shared palette, sensible typography and styled `<pre>` blocks. The sidebar gets
-Tweak style / Regenerate / Finish buttons for free.
-
 ## Writing content
 
-- Make it genuinely interactive where it helps (sliders, toggles, editable
-  fields, live previews) - plain inline JS.
-- Wire any custom controls with `data-pg-action="<name>"` and handle the name
-  in your table below as you go.
+Usually `content.html`. Make it genuinely interactive where it helps — Alpine
+sliders/toggles/live previews, Chart.js for data, mermaid for structure (all
+per LOOP.md). Wire custom controls with `data-pg-action="<name>"` and handle
+the name in your table below as you go.
 
 ## Handler table (`action` messages)
 
 | `msg.action` | Behavior |
 |---|---|
-| `tweak-style` | Restyle the content (colors, spacing, typography) without changing functionality. |
 | anything you wired yourself | Do what the control promised, as a bounded edit. |
 
 `user-input` messages: targeted edits to the content only.
