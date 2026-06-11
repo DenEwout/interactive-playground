@@ -42,22 +42,8 @@
   button.pg-approve { border-color: var(--good) !important; color: var(--good) !important; }
   button.pg-reject { border-color: var(--bad) !important; color: var(--bad) !important; }
 
-  /* Diff pattern - replicate per file/hunk:
-     <section class="pg-file" id="file-src-foo-ts">
-       <h3 class="pg-file-name">src/foo.ts</h3>
-       <div class="pg-hunk" id="hunk-src-foo-ts-1">
-         <div class="pg-hunk-header">@@ -10,6 +10,8 @@
-           <button class="pg-comment-toggle" data-pg-claude onclick="pgToggleComment('hunk-src-foo-ts-1')">&#128172; Comment</button>
-         </div>
-         <pre class="pg-diff"><span class="ctx"> unchanged</span>
-<span class="del">-removed</span>
-<span class="add">+added</span></pre>
-         <div class="pg-comment-box" data-pg-claude hidden>
-           <textarea rows="2" placeholder="Comment on this hunk..."></textarea>
-           <button onclick="pgSendComment('hunk-src-foo-ts-1','src/foo.ts','@@ -10,6 +10,8 @@')">Send</button>
-         </div>
-       </div>
-     </section> */
+  /* Diff pattern: markup documented in SKILL.md; the delegates below wire the
+     comment toggles and send buttons. */
   .pg-file { margin-bottom: 28px; }
   .pg-file-name {
     font-family: ui-monospace, Consolas, monospace; font-size: 14px;
@@ -93,6 +79,16 @@
     border-radius: 8px; padding: 0 14px; font: inherit; cursor: pointer; align-self: stretch;
   }
 
+  /* Claude's own findings, attached under the hunk they concern */
+  .pg-claude-note {
+    margin: 0; padding: 8px 12px; background: var(--panel);
+    border-top: 1px solid var(--border); border-left: 3px solid var(--accent);
+    color: var(--text); font-size: 13px;
+  }
+  .pg-claude-note.warn { border-left-color: var(--bad); }
+  .pg-claude-note .who { color: var(--accent); font-weight: 600; }
+  .pg-claude-note.warn .who { color: var(--bad); }
+
   #pg-review {
     border: 1px solid var(--border); border-radius: 10px; background: var(--panel);
     padding: 14px 16px; margin-top: 24px;
@@ -100,55 +96,53 @@
   #pg-review h2 { margin-top: 0; font-size: 15px; }
   #pg-review .entry { border-top: 1px solid var(--border); padding: 8px 0; }
   #pg-review .entry .where { color: var(--muted); font: 12px ui-monospace, Consolas, monospace; }
+  #pg-review .who { color: var(--accent); font-weight: 600; }
 </style>
 </head>
 <body>
 
-<nav id="pg-files">
-  <h2>Files</h2>
-  <!-- PG:FILETREE -->
-</nav>
+<!-- PG:CONTENT -->
 
-<div id="pg-main">
-  <div id="pg-header">
-    <h1><!-- PG:TITLE --></h1>
-  </div>
-
-  <!-- Skill actions: the runtime sidebar adopts these buttons (hidden in file mode). -->
-  <div id="pg-actions" hidden>
-    <button class="pg-approve" onclick="pg.done({verdict: 'approve'})">&#10003; Approve</button>
-    <button class="pg-reject" onclick="pg.done({verdict: 'request-changes'})">Request changes</button>
-  </div>
-
-  <!-- PG:CONTENT -->
-
-  <div id="pg-review">
-    <h2>Review so far</h2>
-    <p class="pg-review-empty" style="color: var(--muted)">No comments yet - use the &#128172; buttons on any hunk.</p>
-    <!-- PG:REVIEW -->
-  </div>
+<!-- Skill actions: the runtime sidebar adopts these buttons (hidden in file mode). -->
+<div id="pg-actions" hidden>
+  <button class="pg-approve" data-pg-action="done" data-pg-data='{"verdict":"approve"}'>&#10003; Approve</button>
+  <button class="pg-reject" data-pg-action="done" data-pg-data='{"verdict":"request-changes"}'>Request changes</button>
 </div>
 
 <script>
-  function pgToggleComment(hunkId) {
-    var hunk = document.getElementById(hunkId);
-    if (!hunk) return;
-    var box = hunk.querySelector('.pg-comment-box');
-    if (!box) return;
-    box.hidden = !box.hidden;
-    if (!box.hidden) { var ta = box.querySelector('textarea'); if (ta) ta.focus(); }
-  }
-  function pgSendComment(hunkId, file, hunkHeader) {
-    var hunk = document.getElementById(hunkId);
-    if (!hunk) return;
-    var ta = hunk.querySelector('textarea');
-    var text = ta ? ta.value.replace(/^\s+|\s+$/g, '') : '';
-    if (!text) return;
-    pg.feedback(text, JSON.stringify({ file: file, hunk: hunkHeader }));
-    ta.value = '';
-    var box = hunk.querySelector('.pg-comment-box');
-    if (box) box.hidden = true;
-  }
+  // Comment delegates: content carries plain markup (.pg-comment-toggle inside
+  // a .pg-hunk; .pg-comment-box with data-file/data-hunk). Both elements are
+  // data-pg-claude, so file mode hides them entirely.
+  (function () {
+    function up(node, cls) {
+      while (node && node.getAttribute) {
+        if ((' ' + node.className + ' ').indexOf(' ' + cls + ' ') !== -1) return node;
+        node = node.parentNode;
+      }
+      return null;
+    }
+    document.addEventListener('click', function (event) {
+      var toggle = up(event.target, 'pg-comment-toggle');
+      if (toggle) {
+        var hunk = up(toggle, 'pg-hunk');
+        var box = hunk && hunk.querySelector('.pg-comment-box');
+        if (box) {
+          box.hidden = !box.hidden;
+          if (!box.hidden) { var ta = box.querySelector('textarea'); if (ta) ta.focus(); }
+        }
+        return;
+      }
+      var sendBox = up(event.target, 'pg-comment-box');
+      if (sendBox && event.target.tagName === 'BUTTON') {
+        var area = sendBox.querySelector('textarea');
+        var text = area ? area.value.replace(/^\s+|\s+$/g, '') : '';
+        if (!text || !window.pg) return;
+        pg.input(text, { file: sendBox.getAttribute('data-file') || '', hunk: sendBox.getAttribute('data-hunk') || '' });
+        area.value = '';
+        sendBox.hidden = true;
+      }
+    });
+  })();
 </script>
 
 <!-- PG:SNIPPET -->

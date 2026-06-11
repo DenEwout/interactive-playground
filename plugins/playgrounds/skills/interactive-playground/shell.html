@@ -27,9 +27,9 @@
 
 <!-- Skill actions: the runtime sidebar adopts these buttons (hidden in file mode). -->
 <div id="pg-actions" hidden>
-  <button onclick="pg.action('tweak-style')" title="Ask Claude to restyle the page">Tweak style</button>
-  <button onclick="pg.regenerate()" title="Ask Claude to rebuild the page (Claude will confirm first)">Regenerate</button>
-  <button onclick="pg.done()" title="End the session">Finish</button>
+  <button data-pg-action="tweak-style" title="Ask Claude to restyle the page">Tweak style</button>
+  <button data-pg-action="regenerate" title="Ask Claude to rebuild the page (Claude will confirm first)">Regenerate</button>
+  <button data-pg-action="done" title="End the session">Finish</button>
 </div>
 
 <!-- PG:SNIPPET -->

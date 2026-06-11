@@ -3,8 +3,8 @@
  * Dev helper: simulate a browser message to a running playground server.
  * Zero dependencies, CommonJS, Node >= 14. Works on every platform.
  *
- *   node scripts/send-message.js --type feedback --text "make the header blue"
- *   node scripts/send-message.js --type action --data '{"action":"next-lesson"}' --dir ../my-project/.playground
+ *   node scripts/send-message.js --type user-input --text "make the header blue"
+ *   node scripts/send-message.js --type action --action next-lesson --dir ../my-project/.playground
  */
 'use strict';
 
@@ -12,7 +12,7 @@ var http = require('http');
 var fs = require('fs');
 var path = require('path');
 
-var VALID_TYPES = ['feedback', 'action', 'answer', 'regenerate', 'done'];
+var VALID_TYPES = ['user-input', 'action'];
 
 function parseArgs(argv) {
   var args = { dir: path.join(process.cwd(), '.playground') };
@@ -22,6 +22,7 @@ function parseArgs(argv) {
     if (key === '--type') { args.type = val; i++; }
     else if (key === '--text') { args.text = val; i++; }
     else if (key === '--target') { args.target = val; i++; }
+    else if (key === '--action') { args.action = val; i++; }
     else if (key === '--data') { args.data = val; i++; }
     else if (key === '--dir') { args.dir = path.resolve(val); i++; }
   }
@@ -30,7 +31,7 @@ function parseArgs(argv) {
 
 var args = parseArgs(process.argv);
 if (VALID_TYPES.indexOf(args.type) === -1) {
-  process.stderr.write('Usage: node send-message.js --type <' + VALID_TYPES.join('|') + '> [--text "..."] [--target "..."] [--data \'{"k":"v"}\'] [--dir <session dir>]\n');
+  process.stderr.write('Usage: node send-message.js --type <' + VALID_TYPES.join('|') + '> [--text "..."] [--target "..."] [--action <name>] [--data \'{"k":"v"}\'] [--dir <session dir>]\n');
   process.exit(1);
 }
 
@@ -48,6 +49,7 @@ var msg = {
 };
 if (args.text) msg.text = args.text;
 if (args.target) msg.target = args.target;
+if (args.action) msg.action = args.action;
 if (args.data) {
   try {
     msg.data = JSON.parse(args.data);

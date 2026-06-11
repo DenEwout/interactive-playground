@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /*
- * Playground server - implements PROTOCOL.md v1.
+ * Playground server - implements PROTOCOL.md.
  * Zero dependencies, CommonJS, Node >= 14.
  * Change PROTOCOL.md first, then this file, then run scripts/smoke-test.js.
  */
@@ -10,6 +10,7 @@ var http = require('http');
 var fs = require('fs');
 var path = require('path');
 var crypto = require('crypto');
+var assembler = require('./assemble.js');
 
 var MAX_BODY_BYTES = 65536;
 var MAX_MESSAGES = 5000;
@@ -18,7 +19,7 @@ var MAX_NOTE_CHARS = 300;
 var MAX_CHOICES = 4;
 var MAX_CHOICE_LABEL_CHARS = 60;
 var MAX_CHOICE_ACTION_CHARS = 50;
-var VALID_TYPES = ['feedback', 'action', 'answer', 'regenerate', 'done'];
+var VALID_TYPES = ['user-input', 'action'];
 var VALID_CLAUDE_STATES = ['working', 'idle'];
 
 // Long-poll (PROTOCOL.md "Long-poll"): park /api/status?wait=1 responses until
@@ -49,6 +50,8 @@ if (!args.dir) {
 
 var DIR = args.dir;
 var HTML_PATH = path.join(DIR, 'playground.html');
+var CONTENT_PATH = path.join(DIR, 'content.html');
+var SHELL_PATH = path.join(DIR, 'shell.html');
 var MESSAGES_PATH = path.join(DIR, 'messages.jsonl');
 var SERVER_JSON_PATH = path.join(DIR, 'server.json');
 
@@ -206,13 +209,72 @@ function statHtmlVersion() {
   }
 }
 
+// Server-side assembly (PROTOCOL.md "Assembly"): wrap content.html in
+// shell.html + snippet and publish playground.html atomically. Failures keep
+// the previous page live and go to stderr (-> server.log).
+function statMtime(p) {
+  try {
+    return fs.statSync(p).mtimeMs;
+  } catch (e) {
+    return 0;
+  }
+}
+
+function rebuild() {
+  var contentText;
+  try {
+    contentText = fs.readFileSync(CONTENT_PATH, 'utf8');
+  } catch (e) {
+    return; // no content yet: nothing to assemble
+  }
+  // Torn-write guard: a truncate-then-write editor can expose an empty file
+  // for a moment; the write event that follows schedules the real rebuild.
+  if (contentText.replace(/\s/g, '') === '') return;
+  var shellText;
+  try {
+    shellText = fs.readFileSync(SHELL_PATH, 'utf8');
+  } catch (e) {
+    process.stderr.write('ASSEMBLY SKIPPED: no shell.html in ' + DIR + ' (run start.js --shell)\n');
+    return;
+  }
+  var result;
+  try {
+    result = assembler.assemble({ shellText: shellText, contentText: contentText });
+  } catch (e) {
+    process.stderr.write('ASSEMBLY FAILED: ' + e.message + ' (previous page kept)\n');
+    return;
+  }
+  try {
+    assembler.publish(HTML_PATH, result.page);
+  } catch (e) {
+    process.stderr.write('ASSEMBLY FAILED: cannot publish (' + e.message + ')\n');
+  }
+}
+
+// Debounced rebuild: coalesces an editor's truncate+write pair and rapid edit
+// bursts; the publish it produces is then picked up by the html machinery
+// below (cache invalidation, htmlVersion bump, long-poll wake).
+var rebuildTimer = null;
+
+function scheduleRebuild() {
+  if (rebuildTimer) return;
+  rebuildTimer = setTimeout(function () {
+    rebuildTimer = null;
+    rebuild();
+  }, HTML_FLUSH_DEBOUNCE_MS);
+}
+
 // /api/status is polled once a second per tab: cache the mtime and refresh it
 // from fs.watch instead of stat-ing on every request (PROTOCOL.md).
 var cachedHtmlVersion = statHtmlVersion();
 var htmlWatchOk = false;
 try {
   var htmlWatcher = fs.watch(DIR, function (evt, name) {
-    if (!name || name.toString() === 'playground.html') {
+    var n = name ? name.toString() : '';
+    if (!name || n === 'content.html' || n === 'shell.html') {
+      scheduleRebuild();
+    }
+    if (!name || n === 'playground.html') {
       htmlCache = null;
       fs.stat(HTML_PATH, function (err, st) {
         var v = (err || !st) ? 0 : st.mtimeMs;
@@ -228,6 +290,28 @@ try {
   htmlWatcher.on('error', function () { htmlWatchOk = false; });
   htmlWatchOk = true;
 } catch (e) { /* fs.watch unavailable on this platform: stat per request */ }
+
+// Boot-time assembly (crash/resume recovery): content newer than the
+// published page means the last rebuild never happened.
+(function () {
+  var contentM = statMtime(CONTENT_PATH);
+  if (contentM === 0) return;
+  var htmlM = statHtmlVersion();
+  if (htmlM === 0 || contentM > htmlM || statMtime(SHELL_PATH) > htmlM) rebuild();
+})();
+
+// When fs.watch is unavailable, a 500 ms mtime poll on the assembly sources
+// replaces the event trigger (PROTOCOL.md Assembly).
+if (!htmlWatchOk) {
+  var lastSourceStamp = String(statMtime(CONTENT_PATH)) + ':' + String(statMtime(SHELL_PATH));
+  setInterval(function () {
+    var stamp = String(statMtime(CONTENT_PATH)) + ':' + String(statMtime(SHELL_PATH));
+    if (stamp !== lastSourceStamp) {
+      lastSourceStamp = stamp;
+      scheduleRebuild();
+    }
+  }, 500).unref();
+}
 
 function htmlVersion() {
   return htmlWatchOk ? cachedHtmlVersion : statHtmlVersion();
@@ -404,6 +488,17 @@ function handleMessage(req, res) {
       sendJson(res, 400, { ok: false, error: 'bad_type' });
       return;
     }
+    if (msg.type === 'user-input' && (typeof msg.text !== 'string' || msg.text === '')) {
+      sendJson(res, 400, { ok: false, error: 'bad_text' });
+      return;
+    }
+    if (msg.type === 'action') {
+      if (typeof msg.action !== 'string' || msg.action === '') {
+        sendJson(res, 400, { ok: false, error: 'bad_action' });
+        return;
+      }
+      msg.action = msg.action.slice(0, MAX_CHOICE_ACTION_CHARS);
+    }
     if (typeof msg.nonce !== 'string' || msg.nonce === '') {
       sendJson(res, 400, { ok: false, error: 'bad_nonce' });
       return;
@@ -471,7 +566,6 @@ var server = http.createServer(function (req, res) {
     sendJson(res, 200, {
       ok: true,
       app: 'playgrounds',
-      protocol: 1,
       pid: process.pid,
       port: server.address().port,
       dir: DIR.replace(/\\/g, '/')

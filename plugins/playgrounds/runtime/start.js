@@ -1,8 +1,9 @@
 #!/usr/bin/env node
 /*
  * Playground bootstrap - one call replaces: node version check, gitignore
- * hygiene, healthy-server reuse, detached server spawn and readiness wait.
- * Prints PLAYGROUND READY|REUSED <url> and TOKEN <token> on success.
+ * hygiene, shell copy (+ title fill), cycle-counter reset, healthy-server
+ * reuse, detached server spawn and readiness wait.
+ * Prints PLAYGROUND READY|REUSED <url> on success.
  * Lifecycle orchestration per LOOP.md; the wire protocol lives in PROTOCOL.md.
  * Zero dependencies, CommonJS, Node >= 14.
  */
@@ -25,10 +26,16 @@ var major = parseInt(process.version.slice(1), 10);
 if (isNaN(major) || major < 14) fail('Node >= 14 required, found ' + process.version);
 
 function parseArgs(argv) {
-  var args = { dir: null };
+  var args = { dir: null, shell: null, title: null };
   for (var i = 2; i < argv.length; i++) {
     if (argv[i] === '--dir' && argv[i + 1]) {
       args.dir = path.resolve(argv[i + 1]);
+      i++;
+    } else if (argv[i] === '--shell' && argv[i + 1]) {
+      args.shell = path.resolve(argv[i + 1]);
+      i++;
+    } else if (argv[i] === '--title' && argv[i + 1] !== undefined) {
+      args.title = argv[i + 1];
       i++;
     }
   }
@@ -37,14 +44,46 @@ function parseArgs(argv) {
 
 var args = parseArgs(process.argv);
 if (!args.dir) {
-  process.stderr.write('Usage: node start.js --dir <absolute session dir>\n');
+  process.stderr.write('Usage: node start.js --dir <absolute session dir> [--shell <abs path to shell.html>] [--title "<page title>"]\n');
   process.exit(1);
 }
 
 var DIR = args.dir;
 var SERVER_JSON_PATH = path.join(DIR, 'server.json');
+var SHELL_PATH = path.join(DIR, 'shell.html');
+var CYCLES_PATH = path.join(DIR, 'cycles');
 var LOG_PATH = path.join(DIR, 'server.log');
 var SERVER_JS = path.join(__dirname, 'server.js');
+var TITLE_MARKER = '<!-- PG:TITLE -->';
+
+function escapeHtml(s) {
+  return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+}
+
+// Shell copy (PROTOCOL.md Bootstrap): --shell overwrites SESSION/shell.html
+// (how a second skill takes over a reused server) with PG:TITLE filled at copy
+// time. Without --shell an existing copy is kept - the resume case.
+function ensureShell() {
+  fs.mkdirSync(DIR, { recursive: true });
+  if (args.shell) {
+    var shell;
+    try {
+      shell = fs.readFileSync(args.shell, 'utf8');
+    } catch (e) {
+      fail('cannot read --shell ' + args.shell + ' (' + e.message + ')');
+    }
+    var title = escapeHtml(args.title || 'Playground');
+    while (shell.indexOf(TITLE_MARKER) !== -1) {
+      shell = shell.replace(TITLE_MARKER, function () { return title; });
+    }
+    fs.writeFileSync(SHELL_PATH, shell);
+  } else if (!fs.existsSync(SHELL_PATH)) {
+    fail('no --shell given and ' + SHELL_PATH + ' does not exist - pass --shell "<skill>/shell.html"');
+  }
+  // Fresh bootstrap = fresh check-in window for the watcher (PROTOCOL.md).
+  try { fs.unlinkSync(CYCLES_PATH); } catch (e) { /* none to reset */ }
+}
 
 // Conventional layout only: <project>/.playground/ next to <project>/.git
 // gets a gitignore line; any other session dir is left alone.
@@ -81,7 +120,7 @@ function healthCheck(port, cb) {
     res.on('end', function () {
       try {
         var h = JSON.parse(body);
-        cb(res.statusCode === 200 && h && h.ok === true && h.protocol === 1 ? h : null);
+        cb(res.statusCode === 200 && h && h.ok === true && h.app === 'playgrounds' ? h : null);
       } catch (e) {
         cb(null);
       }
@@ -104,7 +143,6 @@ function sameDir(healthDir) {
 
 function succeed(verb, info) {
   process.stdout.write('PLAYGROUND ' + verb + ' http://127.0.0.1:' + info.port + '/\n');
-  process.stdout.write('TOKEN ' + info.token + '\n');
   process.exit(0);
 }
 
@@ -120,7 +158,6 @@ function tailLog() {
 
 function spawnServer() {
   try { fs.unlinkSync(SERVER_JSON_PATH); } catch (e) { /* none to delete */ }
-  fs.mkdirSync(DIR, { recursive: true });
 
   // Windows-safe detach: stdio to a file handle (inherit/pipes would keep this
   // process alive), unref, and close the parent's copy of the handle.
@@ -156,6 +193,7 @@ function spawnServer() {
 }
 
 ensureGitignore();
+ensureShell();
 
 var existing = readServerJson();
 if (existing) {

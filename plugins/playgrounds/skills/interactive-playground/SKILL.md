@@ -13,31 +13,28 @@ Build an interactive HTML playground for: **$ARGUMENTS**
 First read `${CLAUDE_PLUGIN_ROOT}/runtime/LOOP.md` and follow its session
 lifecycle exactly. This file only adds what is specific to this skill.
 
-## Generating the page
+## The shell provides
 
-- Template: `${CLAUDE_PLUGIN_ROOT}/skills/interactive-playground/template.html`.
-- Put your generated content inside `<main id="pg-content">`, replacing the
-  `<!-- PG:CONTENT -->` marker. Set the `<!-- PG:TITLE -->` marker to a short title.
-- The template already provides the `#pg-actions` buttons (Tweak style,
-  Regenerate, Finish - the runtime sidebar adopts them) and the
-  `<!-- PG:SNIPPET -->` marker. Keep all markers intact in your draft -
-  `build-page.js` does the splicing (LOOP.md section 1).
-- Make the content genuinely interactive where it helps (sliders, toggles,
-  editable fields, live previews) - plain inline JS. Enrich visually per
-  LOOP.md: inline SVG/canvas drawings, the `<!-- PG:VENDOR:D3 -->` marker
-  when data-driven charts earn it.
-- Wire any custom buttons you add through `pg.action('<name>', {...})` and
-  document them in your handler table below as you go.
+Start with `--shell "${CLAUDE_PLUGIN_ROOT}/skills/interactive-playground/shell.html"`.
+Your content renders inside a centered 960px `<main id="pg-content">` with the
+shared palette, sensible typography and styled `<pre>` blocks. The sidebar gets
+Tweak style / Regenerate / Finish buttons for free.
+
+## Writing content
+
+- Make it genuinely interactive where it helps (sliders, toggles, editable
+  fields, live previews) - plain inline JS.
+- Wire any custom controls with `data-pg-action="<name>"` and handle the name
+  in your table below as you go.
 
 ## Handler table (`action` messages)
 
-| `data.action` | Behavior |
+| `msg.action` | Behavior |
 |---|---|
-| `tweak-style` | Restyle the content area (colors, spacing, typography) without changing functionality. |
-| anything you wired yourself | Do what the button label promised, as a bounded edit. |
+| `tweak-style` | Restyle the content (colors, spacing, typography) without changing functionality. |
+| anything you wired yourself | Do what the control promised, as a bounded edit. |
 
-`feedback` messages: targeted edits to `#pg-content` only - never touch
-`#pg-actions` or the runtime block.
+`user-input` messages: targeted edits to the content only.
 
 ## Session summary
 

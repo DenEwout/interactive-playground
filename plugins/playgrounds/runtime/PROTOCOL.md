@@ -1,9 +1,14 @@
-# Playground Protocol — v1 (normative)
+# Playground Protocol (normative)
 
 This document is the single source of truth for the playground runtime. The server
-(`server.js`), the watcher (`watch.js`), the inline browser helper (`snippet.html`)
-and all skills implement **this** spec. Change the spec first, then the
-implementations, then run `node scripts/smoke-test.js`.
+(`server.js`), the assembler (`assemble.js`), the watcher (`watch.js`), the status
+helper (`status.js`), the bootstrap (`start.js`), the inline browser helper
+(`snippet.html`) and all skills implement **this** spec. Change the spec first, then
+the implementations, then run `node scripts/smoke-test.js`.
+
+**Audience note**: runtime Claude sessions read `LOOP.md` only — everything they
+need (including every numeric limit that matters to them) is inlined there. This
+document is the dev-facing spec.
 
 ## Session directory
 
@@ -12,23 +17,41 @@ By convention this is `<project>/.playground/` (gitignored):
 
 | File | Owner | Purpose |
 |---|---|---|
-| `playground.html` | build-page.js (publish), Claude (Edit) | The page. Fully self-contained (inline CSS/JS, data URIs). Published by `build-page.js`, then edited in place by Claude. |
-| `draft.html` | Claude (Write) | Transient: the filled template **without** the snippet (markers intact). Consumed and deleted by `build-page.js`. |
+| `content.html` | Claude (Write/Edit) | **The only file Claude writes.** An HTML fragment (no `<html>/<head>/<body>`) — the page content. The server wraps and publishes it automatically on every change. |
+| `shell.html` | start.js (copy) | The skill's page chrome (head, CSS, `#pg-actions`, delegates) copied from `skills/<name>/shell.html` at bootstrap, with `<!-- PG:TITLE -->` filled. Claude never reads or edits it. |
+| `playground.html` | server (assemble + atomic publish) | The full assembled page: shell + snippet + content (+ auto-detected d3). Fully self-contained (inline CSS/JS, data URIs). Persisted on every rebuild so it doubles as the shareable standalone artifact. |
 | `messages.jsonl` | server (append-only) | One JSON object per line, server-assigned `id`. |
 | `cursor` | watcher | Highest message `id` already delivered to Claude (plain integer). |
-| `server.json` | server | `{port, pid, startedAt, dir, token}` — written after listen, used for discovery and staleness checks. `token` (32 hex chars, fresh per boot) authorizes the control routes. |
+| `cycles` | watcher (reset by start.js) | Count of watcher deliveries since session start — drives the 30-cycle check-in. |
+| `server.json` | server | `{port, pid, startedAt, dir, token}` — written after listen, used for discovery and staleness checks. `token` (32 hex chars, fresh per boot) authorizes the control routes; the helpers read it from here, Claude never handles it. |
 | `server.log` | start.js | Server stdout/stderr when the server is booted detached via `start.js`. |
 | `lesson.json` | Claude (teach-me only) | Lesson plan state. |
 
+## Bootstrap (start.js)
+
+```
+node start.js --dir <abs path> [--shell <abs path to skill shell.html>] [--title "<page title>"]
+```
+
+Lifecycle orchestration, not wire protocol (Claude-facing contract in LOOP.md):
+
+- Checks Node >= 14; ensures the conventional `.playground/` gitignore line.
+- **Shell copy**: with `--shell`, copies the file to `SESSION/shell.html`
+  (overwriting — this is how a second skill takes over a reused server), replacing
+  every `<!-- PG:TITLE -->` with the HTML-escaped `--title` value (default
+  `Playground`). Without `--shell`: an existing `SESSION/shell.html` is kept (the
+  resume case); if none exists either → exit 1.
+- Resets `cycles` to 0.
+- Reuses a healthy server (`GET /api/health` is `ok` with `app: "playgrounds"` and
+  a matching `dir`) or spawns a detached one (stdio → `server.log`) and waits for
+  readiness.
+- Prints exactly `PLAYGROUND READY|REUSED http://127.0.0.1:<port>/` on success;
+  exit 1 prints why (with a `server.log` tail). It does **not** print the token —
+  no Claude-facing consumer needs it.
+
 ## Server
 
-Start: `node server.js --dir <abs path>` — or, normally, via the bootstrap
-wrapper `node start.js --dir <abs path>`, which reuses a healthy server or
-spawns a detached one (stdio → `server.log`), waits for readiness, ensures the
-conventional `.playground/` gitignore line, and prints
-`PLAYGROUND READY|REUSED <url>` plus `TOKEN <token>` in one call. The wrapper
-is lifecycle orchestration, not wire protocol; its full contract lives in
-LOOP.md.
+Start: `node server.js --dir <abs path>` (normally via `start.js`).
 
 - Binds `127.0.0.1` explicitly (never `localhost`, never `0.0.0.0`) on an
   OS-assigned port (`0`).
@@ -46,7 +69,7 @@ LOOP.md.
 |---|---|
 | `GET /` | Serve `playground.html` verbatim, `text/html; charset=utf-8`. If missing: friendly HTML 404 ("Claude has not generated the playground yet"). The bytes may be served from an in-memory cache invalidated by the same `fs.watch` that tracks `htmlVersion` (responses are byte-identical to a disk read). |
 | `GET /api/status` | `200 {"ok":true,"htmlVersion":<mtimeMs of playground.html, 0 if absent>,"lastMessageId":<int>,"claude":<Claude status object, see below>}`. `htmlVersion` is cached and refreshed via `fs.watch` on the session dir (stat-per-request only if `fs.watch` is unavailable). Optional long-poll form: `?wait=1&since=<htmlVersion>:<claudeSeq>` — see **Long-poll** below. |
-| `GET /api/health` | `200 {"ok":true,"app":"playgrounds","protocol":1,"pid":<int>,"port":<int>,"dir":"<session dir, forward slashes>"}` |
+| `GET /api/health` | `200 {"ok":true,"app":"playgrounds","pid":<int>,"port":<int>,"dir":"<session dir, forward slashes>"}` |
 | `POST /api/message` | See below. |
 | `POST /api/claude-status` | See below. Claude→browser progress channel. **Control route: requires `X-PG-Token`.** |
 | `POST /api/shutdown` | `200 {"ok":true}`, then `process.exit(0)` after ~250 ms. **Control route: requires `X-PG-Token`.** |
@@ -59,10 +82,62 @@ Rationale: loopback-only binding still admits every local process — the token
 limits session control (shutdown, fake Claude notes/choices) to whoever can
 read the session dir. The token must never be embedded in the page: the
 browser only uses `GET /api/status` and `POST /api/message`, which stay
-token-free.
+token-free. The Claude-side helpers (`watch.js`, `status.js`) read the token
+from `server.json` themselves.
 
 No other filesystem path is ever served, and no served path is derived from the
 request URL — path traversal is eliminated by construction.
+
+### Assembly (server-side)
+
+The server owns page assembly; Claude never emits the shell, snippet or vendored
+bytes and never runs a build command. The pure assembly function lives in
+`assemble.js` (required by the server; also runnable standalone:
+`node assemble.js --dir <abs path>` reads `shell.html` + `content.html` and
+publishes — used by tests and as a manual export).
+
+Inputs and rules:
+
+1. `shell.html` must contain exactly **one** `<!-- PG:CONTENT -->` and exactly
+   **one** `<!-- PG:SNIPPET -->` marker. Zero or multiple of either → assembly
+   fails (CLI: exit 1; server: keep the previous page, log to stderr →
+   `server.log`).
+2. `<!-- PG:SNIPPET -->` is replaced with the contents of `runtime/snippet.html`
+   (resolved relative to `assemble.js`, never the request or the session dir).
+3. **d3 auto-detection**: the *`<script>` blocks* of `content.html` are scanned
+   for `/\bd3\s*\./`. On a hit, a `<script>` whose body is
+   `runtime/vendor/d3.v7.min.js` verbatim is injected immediately **before** the
+   content at the `PG:CONTENT` slot, so `d3` is defined before content scripts
+   run. Prose mentions of d3 outside script blocks never trigger injection.
+   There is no marker and no flag.
+4. `<!-- PG:CONTENT -->` is replaced with (optional d3 script +) the content
+   fragment.
+5. Any leftover `<!-- PG:TITLE -->` (normally filled by start.js) is replaced
+   with `Playground` — a comment inside `<title>` would render as literal text.
+6. After the snippet splice and **before** the content is inserted, the page
+   must contain `BEGIN PG RUNTIME` exactly once; otherwise assembly fails as
+   in rule 1. The count deliberately excludes the content: content is free to
+   mention the runtime-block banner (a PR review of this repo, a lesson about
+   the runtime) without breaking assembly.
+7. **Atomic publish**: write `playground.html.tmp`, rename over
+   `playground.html` (short EPERM/EACCES retry plus a plain-write fallback for
+   Windows), so the browser never reloads into a half-written page and the
+   mtime bumps once.
+
+Server-side triggering:
+
+- The session-dir `fs.watch` (the same one that tracks `htmlVersion`) also
+  reacts to `content.html` and `shell.html` events: debounce **150 ms**
+  (coalesces editor truncate+write and rapid edit bursts), then assemble and
+  publish. The resulting `playground.html` change is picked up by the existing
+  `htmlVersion` machinery — cache invalidation, long-poll wake, browser reload.
+- **Torn-write guard**: if `content.html` reads back empty or unreadable, the
+  rebuild is skipped (the next event retries); the previous page stays live.
+- **Boot-time assembly**: on server start, if `content.html` exists and
+  `playground.html` is missing or older than `content.html`/`shell.html`,
+  assemble once (crash/resume recovery).
+- When `fs.watch` is unavailable, a 500 ms mtime poll on
+  `content.html`/`shell.html` replaces the event trigger (same debounce).
 
 ### Long-poll (GET /api/status?wait=1&since=...)
 
@@ -77,8 +152,7 @@ Event-driven status delivery without changing the response shape: the body is
   unparseable, or the parked-connection cap is hit → respond immediately.
 - Otherwise the response is **parked** and flushed by the first of:
   1. `htmlVersion` change (via the session-dir `fs.watch`), **debounced
-     150 ms** and only when the value actually changed — coalesces
-     tmp+rename double events and rapid edit bursts;
+     150 ms** and only when the value actually changed;
   2. any Claude-status bump (a `POST /api/claude-status`, or an accepted
      browser message auto-flipping the status to `working`);
   3. a **25 s** server-side timeout → respond with the current (unchanged)
@@ -90,19 +164,24 @@ Event-driven status delivery without changing the response shape: the body is
   client connection releases its slot.
 - Test hook: env `PG_TEST_WAIT_MS` overrides the 25 s timeout (test suites
   only, not part of the public contract).
-- A long-polling client against a pre-long-poll server simply gets an instant
-  response (the query string was already ignored for routing) — it degenerates
-  to fast polling, nothing breaks.
 
 ### POST /api/message
 
-Request body (JSON, `Content-Type: application/json`):
+Request body (JSON, `Content-Type: application/json`). Exactly **two** types:
 
 ```json
 {
-  "type": "feedback | action | answer | regenerate | done",
-  "text": "free-form user text (optional)",
+  "type": "user-input",
+  "text": "free-form user text (required, non-empty string)",
   "target": "widget id / variant id / {file, hunk} object (optional)",
+  "nonce": "client-generated random string (required, dedup key)"
+}
+```
+
+```json
+{
+  "type": "action",
+  "action": "named action (required, non-empty string; stored truncated to 50 chars)",
   "data": {},
   "nonce": "client-generated random string (required, dedup key)"
 }
@@ -113,13 +192,17 @@ Server processing, in order:
 1. Body larger than **65536 bytes** (checked via `Content-Length` *and* a hard
    read cap, against lying headers) → `413 {"ok":false,"error":"too_large"}`.
 2. Unparseable JSON → `400 {"ok":false,"error":"bad_json"}`.
-3. `type` not one of the five → `400 {"ok":false,"error":"bad_type"}`. Never persisted.
-4. `nonce` missing or not a non-empty string →
+3. `type` not one of the two → `400 {"ok":false,"error":"bad_type"}`. Never persisted.
+4. `user-input` without a non-empty string `text` →
+   `400 {"ok":false,"error":"bad_text"}`. Never persisted.
+5. `action` without a non-empty string `action` →
+   `400 {"ok":false,"error":"bad_action"}`. Never persisted.
+6. `nonce` missing or not a non-empty string →
    `400 {"ok":false,"error":"bad_nonce"}`. Never persisted.
-5. `nonce` matches one of the last **20** accepted nonces →
+7. `nonce` matches one of the last **20** accepted nonces →
    `200 {"ok":true,"deduped":true}`. Not persisted, not echoed.
-6. More than **5000** messages this session → `429 {"ok":false,"error":"too_many_messages"}`.
-7. Otherwise: assign `id` (monotonic int) and `ts` (ISO-8601), append the full
+8. More than **5000** messages this session → `429 {"ok":false,"error":"too_many_messages"}`.
+9. Otherwise: assign `id` (monotonic int) and `ts` (ISO-8601), append the full
    object as one line to `messages.jsonl`, **print the same JSON line to stdout**,
    reply `200 {"ok":true,"id":<id>}`. Appends are asynchronous but serialized
    through a single in-process queue, so file order always matches `id` order
@@ -130,6 +213,10 @@ Server processing, in order:
    Accepting a message (persisted, not deduped) also sets the Claude status to
    `{"state":"working","note":"","choices":[]}` — the browser shows its
    progress indicator immediately, before Claude does anything.
+
+**Reserved action names** (wired by shells/snippet, behavior in LOOP.md):
+`regenerate` (Claude must confirm with the user first) and `done` (ends the
+session; may carry `data`, e.g. a review verdict). Skills define the rest.
 
 ### Claude status channel (POST /api/claude-status)
 
@@ -157,8 +244,8 @@ Request body (JSON):
 Each choice is `{"label": "<string, ≤60>", ...}` plus **exactly one** of:
 
 - `"action": "<string, ≤50>"` (+ optional `"data": {}` object) — clicking sends
-  `pg.action(action, data)`; Claude handles it like any skill action.
-- `"text": "<string, ≤300>"` — clicking sends `pg.feedback(text)`.
+  an `action` message; Claude handles it like any skill action.
+- `"text": "<string, ≤300>"` — clicking sends a `user-input` message.
 
 Processing, in order:
 
@@ -174,82 +261,91 @@ Processing, in order:
    `[]`), bump `seq`, reply `200 {"ok":true,"seq":<int>}`.
    Nothing is written to `messages.jsonl` or stdout.
 
-Who posts what (also encoded in LOOP.md):
+Who posts what (Claude side is mediated by helpers, never raw HTTP):
 
 - The **server** auto-posts `{"state":"working","note":"","choices":[]}` on
   every accepted browser message — the indicator starts and stale choices
   disappear the moment the user acts.
-- **Claude** posts after handling each batch:
-  `{"state":"idle","note":"<one line: what changed>","choices":[2-4 suggested next steps]}`.
-  The user's primary way of steering is **clicking a choice**, not typing.
-  During long work Claude may post intermediate
-  `{"state":"working","note":"..."}` updates to keep the indicator informative.
+- **watch.js** posts `{"state":"idle","note":...,"choices":...}` when started
+  with `--note`/`--choices` — the standard "reply, then wait" turn ending.
+- **status.js** posts intermediate `{"state":"working","note":"..."}` updates
+  during long work, and performs the shutdown for `--end`.
+- Both helpers **clamp client-side** (note → 300, label → 60, action → 50,
+  choice text → 300, choices → first 4) and warn on stderr, so an oversize
+  value degrades instead of erroring; the server still validates as the
+  authority.
 
-## Watcher
+## Watcher (watch.js)
 
-Start: `node watch.js --dir <abs path> [--timeout <seconds, default 600>]`
+```
+node watch.js --dir <abs path> [--timeout <seconds, default 600>]
+              [--note "<one line>"] [--choices '<json array of choice objects>']
+```
 
-Blocking process; its exit code is the signal Claude reacts to:
+If `--note` and/or `--choices` is present, the watcher first posts
+`{"state":"idle","note":<note or "">,"choices":<choices or []>}` to
+`/api/claude-status` (token from `server.json`, clamped as above). Unparseable
+`--choices` JSON → usage error, exit 1, nothing posted. A failed post (server
+unreachable) warns on stderr and continues — the liveness check decides.
 
-| Exit | Meaning | Behavior |
+Then it blocks; its exit code plus a self-describing final stdout line is the
+signal Claude reacts to:
+
+| Exit | Final line | Meaning |
 |---|---|---|
-| `0` | New message(s) | Polls `messages.jsonl` every 500 ms for `id > cursor`, with an `fs.watch` fast path on the session dir that triggers an immediate check when available (the 500 ms poll is the normative fallback; exit codes and cursor semantics are identical either way). Reads are incremental: only bytes appended since the last poll are read and parsed (a stat-size check makes the idle poll free; an incomplete trailing line is buffered until its newline arrives). On hit: prints each new message as a JSON line, writes the highest `id` to `cursor`, exits. A failed cursor write is reported on stderr but still exits 0 — delivery is at-least-once, never an exit code outside this table. |
-| `2` | Idle timeout | Prints `WATCH IDLE_TIMEOUT`, exits after `--timeout` seconds without messages. |
-| `3` | Server dead | Every 5 s checks the `server.json` pid (on Windows, `EPERM` from `kill(pid,0)` means *alive*). Missing `server.json` or dead pid: prints `WATCH SERVER_DEAD`, exits. |
+| `0` | (message JSON lines) | New message(s): polls `messages.jsonl` every 500 ms for `id > cursor`, with an `fs.watch` fast path on the session dir (the 500 ms poll is the normative fallback). Reads are incremental (stat-size check; an incomplete trailing line is buffered until its newline arrives). On hit: prints each new message as a JSON line, writes the highest `id` to `cursor`, exits. A failed cursor write is reported on stderr but still exits 0 — delivery is at-least-once. |
+| `0` | `WATCH CHECKIN ...` (after the messages) | Appended when the persisted `cycles` count reaches **30**: `WATCH CHECKIN 30 cycles - ask the user before continuing`. The counter resets to 0 (next check-in 30 cycles later). `cycles` is incremented on every exit-0 delivery. |
+| `2` | `WATCH IDLE_TIMEOUT - ask the user: keep watching or finish` | No messages for `--timeout` seconds. |
+| `3` | `WATCH SERVER_DEAD - tell the user; offer to restart or finish` | Every 5 s checks the `server.json` pid (on Windows, `EPERM` from `kill(pid,0)` means *alive*). Missing `server.json` or dead pid. |
+| `1` | `WATCH ERROR <reason>` (stderr) | Usage/configuration error (missing `--dir`, invalid `--choices` JSON). Nothing was watched. |
 
-The watcher owns `cursor`; Claude never tracks message ids itself.
+The watcher owns `cursor` and `cycles`; Claude never tracks ids or counts
+cycles itself.
+
+## Status helper (status.js)
+
+```
+node status.js --dir <abs path> --state working --note "<one line>"   # progress during long work
+node status.js --dir <abs path> --end                                  # end the session
+```
+
+- Progress form: posts `{"state":"working","note":...}` (clamped) with the
+  token from `server.json`. Prints `STATUS POSTED seq=<n>`.
+- `--end`: POST `/api/shutdown` with the token; poll the `server.json` pid for
+  up to ~2 s; if still alive, `process.kill(pid)`; delete `server.json`;
+  print `PLAYGROUND ENDED`. A dead pid behind an existing `server.json` still
+  ends cleanly (cleanup is the goal); exit 1 only when there is no usable
+  `server.json` to act on.
 
 ## Message types — required Claude behavior
 
 | `type` | Sent by | Claude must |
 |---|---|---|
-| `feedback` | free-text box, per-hunk comment box | Make a small, targeted **Edit** to `playground.html` addressing the text (pr-playground: record the comment instead of editing the deliverable). Never a full rewrite. |
-| `action` | buttons | Run the skill's handler for `data.action`. Bounded edit or state update. |
-| `answer` | quiz widgets | Update lesson state, edit the page to show the explanation and reveal "Next". |
-| `regenerate` | "Regenerate" button, or self-judged | **Ask the user for confirmation first** (AskUserQuestion: Regenerate / Just tweak / Cancel). This also applies when Claude itself judges that a `feedback` message requires a structural rewrite. Only after explicit confirmation: Write a new page. |
-| `done` | "Finish" button | POST `/api/shutdown`, verify the pid is gone, delete `server.json`, give the session summary, end. |
+| `user-input` | amend box, text choices, per-hunk comment boxes, quiz free-text | Make a small, targeted **Edit** to `content.html` addressing `text` (scoped to `target` when present). Never a full rewrite. Skills may override the effect (e.g. pr-playground records review comments instead of editing the deliverable). |
+| `action` | buttons (`data-pg-action`), action choices, shell delegates | Run the skill's handler for `msg.action` with `msg.data`. Bounded edit or state update. Reserved: `regenerate` → **ask the user for confirmation first** (also when Claude itself judges that a `user-input` requires a structural rewrite); `done` → end the session (`status.js --end`, summary). |
 
 Batch rule: when one watcher exit delivers several messages, process in `id`
-order, collapse consecutive `feedback` into one edit pass, and let a `done`
+order, collapse consecutive `user-input` into one edit pass, and let a `done`
 anywhere in the batch win after the others are acknowledged in the summary.
-
-## Page assembly (build-page.js)
-
-Claude never emits the snippet (or vendored library) bytes itself. It writes a
-**draft** — the filled template with markers intact — and runs the assembler:
-
-```
-node build-page.js --dir <abs session path> [--draft <path, default SESSION/draft.html>]
-```
-
-- Replaces exactly **one** `<!-- PG:SNIPPET -->` with the contents of
-  `runtime/snippet.html` (resolved relative to the script, never the request
-  or the session dir). Zero or multiple markers → exit 1, output untouched.
-- If the draft contains `<!-- PG:VENDOR:D3 -->`, replaces it with a `<script>`
-  whose body is `runtime/vendor/d3.v7.min.js` verbatim. The marker is
-  draft-time: Claude inserts it only when the page actually uses d3 —
-  templates do not carry it.
-- Publishes atomically: writes `playground.html.tmp`, renames over
-  `playground.html` (with a short EPERM retry and a plain-write fallback for
-  Windows), so the browser never reloads into a half-written page and the
-  mtime bumps once.
-- On success deletes the draft and prints
-  `PAGE BUILT <abs path> (<bytes> bytes, d3: yes|no)`; exits 0.
-
-After assembly Claude iterates with targeted **Edits** on `playground.html`
-directly; the embedded runtime block must stay intact. A regenerate writes a
-fresh draft and reruns the assembler.
 
 ## Browser helper (snippet.html)
 
-Embedded verbatim into every generated page (templates carry a
-`<!-- PG:SNIPPET -->` marker that `build-page.js` replaces with the snippet's
-content), so the page stays fully self-contained and works without the server:
+Embedded verbatim into every assembled page (the shell carries the
+`<!-- PG:SNIPPET -->` marker), so the page stays fully self-contained and works
+without the server:
 
-- `pg.send(type, payload)` — payload may carry `text`, `target`, `data`. Adds a
-  random `nonce`. In **API mode** POSTs to `/api/message`; in **fallback mode**
-  formats a readable "paste this to Claude" block and copies it to the clipboard.
-- `pg.answer(questionId, choice, correct)` — sugar for `pg.send('answer', ...)`.
+- `pg.send(type, payload)` — low level; adds a random `nonce`. In **API mode**
+  POSTs to `/api/message`; in **fallback mode** formats a readable "paste this
+  to Claude" block (including the `action` name for action messages) and copies
+  it to the clipboard.
+- `pg.input(text, target)` — sends `{type:"user-input", text, target}`.
+- `pg.action(name, data)` — sends `{type:"action", action:name, data}`.
+- **Declarative wiring**: one delegated click listener handles any element
+  carrying `data-pg-action="<name>"` (nearest such ancestor of the click
+  target wins): it sends `pg.action(name, JSON.parse(data-pg-data))`
+  (`data-pg-data` optional; invalid JSON → `{}` plus a console warning).
+  Clicks are ignored while a send is in flight. This is how generated content
+  wires custom controls — no inline JS needed.
 - Mode detection at load: `file:` protocol → fallback immediately; otherwise
   probe `GET /api/status` — success → API mode + live-reload polling; repeated
   failures mid-session (5 consecutive) → degrade to fallback and show a banner.
@@ -258,7 +354,7 @@ content), so the page stays fully self-contained and works without the server:
 
 Over `http:` the snippet builds a fixed **left sidebar** (~280 px; it sets class
 `pg-sidebar-on` plus `--pg-sidebar-w` on `<body>`, and pads `body` left so
-template content shifts right). **It is deliberately not a chat** — no message
+shell content shifts right). **It is deliberately not a chat** — no message
 history, no transcript. Top to bottom:
 
 1. **Status strip** — an animated gradient bar + dot, running while
@@ -267,14 +363,14 @@ history, no transcript. Top to bottom:
 2. **Latest from Claude** — a single card with the latest idle `note`. Each new
    note replaces the previous one with a pop-in animation.
 3. **Choices** — one tappable chip per `claude.choices` entry, staggered
-   slide-in. Click → `pg.action(action, data)` or `pg.feedback(text)`; all
+   slide-in. Click → `pg.action(action, data)` or `pg.input(text)`; all
    chips disable instantly and the working strip starts (optimistically — the
    server clears choices on the next accepted message anyway).
-4. **Skill actions** — templates provide their skill-specific buttons in a
+4. **Skill actions** — shells provide their skill-specific buttons in a
    `<div id="pg-actions" hidden>` container anywhere in the body; the snippet
-   moves its children here. Templates must NOT render their own feedback bar.
+   moves its children here. Shells must NOT render their own feedback bar.
 5. **Amend input** — one small single-line input ("Amend anything…") that sends
-   `pg.feedback(text)`. This is the only free-text affordance; steering is
+   `pg.input(text)`. This is the only free-text affordance; steering is
    primarily by clicking.
 
 Rendering is driven by `claude.seq` on every poll: on change, re-render strip,
@@ -286,10 +382,10 @@ celebrations.
 
 Additional sidebar contract:
 
-- **Graceful ending**: after the page sends a `done` message, the snippet stops
-  polling and renders a calm "session ended" state (choices cleared, amend
-  disabled) — it must NOT degrade into the dead-server warning, because the
-  server exiting is the expected outcome of `done`.
+- **Graceful ending**: after the page sends `{type:"action", action:"done"}`,
+  the snippet stops polling and renders a calm "session ended" state (choices
+  cleared, amend disabled) — it must NOT degrade into the dead-server warning,
+  because the server exiting is the expected outcome of `done`.
 - **Accessibility**: the note card carries `role="status"` and
   `aria-live="polite"`; the decorative strip and dot are `aria-hidden="true"`.
 - **Responsive**: below 760 px the sidebar docks off-canvas and a fixed edge
@@ -298,10 +394,12 @@ Additional sidebar contract:
 
 - **File mode hides all Claude interaction**: when the page is opened via
   `file:`, the sidebar is never built, and the snippet adds class `pg-file` to
-  `<body>`; snippet CSS hides `#pg-actions` and every element carrying the
-  `data-pg-claude` attribute — a shared standalone file shows content only.
-  Templates and skills must put `data-pg-claude` on any control whose sole
-  purpose is talking to Claude (anything wired to `pg.*`) outside `#pg-actions`.
+  `<body>`; snippet CSS hides `#pg-actions`, every element carrying
+  `data-pg-action` (a purely declarative control has no local behavior to
+  lose), and every element carrying the `data-pg-claude` attribute (the escape
+  hatch for non-button Claude-only elements) — a shared standalone file shows
+  content only. Shell-delegate widgets (quiz options, comment boxes, variant
+  notes) keep their local behavior in file mode; only the send is skipped.
   In the *dead-server* case (server vanishes mid-session over `http:`) the
   sidebar stays, shows an offline notice, and sends copy to the clipboard.
 - Live reload & status: a **visible** tab in API mode holds exactly one
@@ -318,7 +416,7 @@ Additional sidebar contract:
   restore on load.
 - Shared base styles: the snippet declares the palette
   (`--bg --panel --border --text --muted --accent --accent-2 --good --bad`) and
-  `* { box-sizing: border-box }` on the `html` selector — templates do not
+  `* { box-sizing: border-box }` on the `html` selector — shells do not
   repeat them. Because `html` has lower specificity than `:root`, a page (or a
   restyle edit) overrides the palette with a plain `:root { ... }` block — such
   a page opts out of theming.
@@ -329,7 +427,7 @@ Additional sidebar contract:
   Choice persists in `localStorage` key `pg-theme` (`"light"`/`"dark"`); with
   no stored choice, `prefers-color-scheme` decides. `pg.theme(light)` switches
   programmatically. Skill content must color via the shared variables so both
-  themes work; templates may pair their extra variables (e.g. diff colors)
+  themes work; shells may pair their extra variables (e.g. diff colors)
   with `html.pg-light { ... }` overrides.
 - `pg.takeText(id)` — utility: returns the trimmed value of the input with that
   id and clears it (`''` when missing/empty).
@@ -355,18 +453,21 @@ URL, the page must stay self-contained):
 |---|---|
 | `vendor/d3.v7.min.js` (~273 KB) | data-driven charts, force graphs, transitions |
 
-Inlining is done by `build-page.js` at the `<!-- PG:VENDOR:D3 -->` marker —
-never hand-emitted by Claude. At most once per page, and only when actually
-used.
+Inlining is automatic: `assemble.js` injects d3 when the content's `<script>`
+blocks reference `d3.` (see **Assembly**). At most once per page, never
+hand-emitted by Claude, no marker, no flag.
 
 ## Limits & safeguards (summary)
 
 - Loopback-only bind; the control routes additionally require the per-session
   `X-PG-Token` (see Routes), so other local processes cannot shut sessions
-  down or spoof Claude notes/choices.
+  down or spoof Claude notes/choices. The token stays inside the session dir
+  and the helpers; Claude never sees or sends it.
 - 64 KiB body cap, 5000 messages/session cap, 20-nonce dedup LRU, 300-char
-  Claude status note cap (status is in-memory only, never persisted).
-- Watcher idle timeout (default 600 s) plus a 30-watch-cycle check-in rule in
-  LOOP.md guarantee periodic human decision points.
+  Claude status note cap (status is in-memory only, never persisted). The
+  helpers clamp client-side, so the caps are invisible to Claude.
+- Watcher idle timeout (default 600 s) plus the watcher-owned 30-cycle
+  check-in guarantee periodic human decision points without Claude counting
+  anything.
 - Pages must never embed secrets, tokens, or env values: they travel over plain
   loopback HTTP and the file may be shared standalone.

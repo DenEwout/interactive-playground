@@ -20,24 +20,8 @@
     display: grid; grid-template-columns: repeat(auto-fit, minmax(360px, 1fr)); gap: 18px;
   }
 
-  /* Variant card pattern - replicate per variant (A/B/C):
-     <article class="pg-variant" id="variant-A">
-       <div class="pg-variant-bar">
-         <strong>Variant A &mdash; short label</strong>
-         <span data-pg-claude>
-           <button onclick="pg.action('prefer', {variant: 'A'})">&#9733; I prefer this</button>
-           <button onclick="pg.action('remix', {variant: 'A'})">&#8634; Remix</button>
-         </span>
-       </div>
-       <div class="pg-variant-canvas">
-         ...the design itself, styles scoped inline or via a unique prefix...
-       </div>
-       <div class="pg-variant-note" data-pg-claude>
-         <input type="text" id="note-A" placeholder="Notes on this variant..."
-                onkeydown="if (event.key === 'Enter') pgVariantNote('A')">
-         <button onclick="pgVariantNote('A')">Send</button>
-       </div>
-     </article> */
+  /* Variant card pattern: markup documented in SKILL.md; prefer/remix buttons
+     are plain data-pg-action senders, the note input is wired below. */
   .pg-variant {
     border: 1px solid var(--border); border-radius: 12px; overflow: hidden;
     background: var(--panel); display: flex; flex-direction: column;
@@ -69,27 +53,41 @@
 </head>
 <body>
 
-<header>
-  <h1><!-- PG:TITLE --></h1>
-  <div id="pg-lineage"><!-- PG:LINEAGE --></div>
-</header>
-
-<div id="pg-gallery">
 <!-- PG:CONTENT -->
-</div>
-
-<div id="pg-extra"></div>
 
 <!-- Skill actions: the runtime sidebar adopts these buttons (hidden in file mode). -->
 <div id="pg-actions" hidden>
-  <button onclick="pg.action('compare')">Compare variants</button>
-  <button onclick="pg.done()">Finish</button>
+  <button data-pg-action="compare">Compare variants</button>
+  <button data-pg-action="done">Finish</button>
 </div>
 <script>
-  function pgVariantNote(variant) {
-    var text = pg.takeText('note-' + variant);
-    if (text) pg.feedback(text, variant);
-  }
+  // Variant-note delegate: content carries plain markup (.pg-variant-note with
+  // data-variant, an input and a button). data-pg-claude hides it in file mode.
+  (function () {
+    function up(node, cls) {
+      while (node && node.getAttribute) {
+        if ((' ' + node.className + ' ').indexOf(' ' + cls + ' ') !== -1) return node;
+        node = node.parentNode;
+      }
+      return null;
+    }
+    function sendNote(box) {
+      var input = box.querySelector('input');
+      var text = input ? input.value.replace(/^\s+|\s+$/g, '') : '';
+      if (!text || !window.pg) return;
+      pg.input(text, box.getAttribute('data-variant') || '');
+      input.value = '';
+    }
+    document.addEventListener('click', function (event) {
+      var box = up(event.target, 'pg-variant-note');
+      if (box && event.target.tagName === 'BUTTON') sendNote(box);
+    });
+    document.addEventListener('keydown', function (event) {
+      if (event.key !== 'Enter') return;
+      var box = up(event.target, 'pg-variant-note');
+      if (box && event.target.tagName === 'INPUT') sendNote(box);
+    });
+  })();
 </script>
 
 <!-- PG:SNIPPET -->

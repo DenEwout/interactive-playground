@@ -1,4 +1,4 @@
-<!-- BEGIN PG RUNTIME v1 (embedded verbatim; do not edit by hand - see PROTOCOL.md) -->
+<!-- BEGIN PG RUNTIME (embedded verbatim; do not edit by hand - see PROTOCOL.md) -->
 <style>
   /* shared base (PROTOCOL.md): low-specificity defaults every template relies on;
      a page overrides the palette with a plain :root { ... } block (opting out
@@ -149,8 +149,11 @@
     #pg-sb-toggle { display: block; }
   }
 
-  /* file mode: a standalone file shows content only, no Claude interaction */
+  /* file mode: a standalone file shows content only, no Claude interaction.
+     data-pg-action elements are purely declarative senders - nothing local
+     to lose; shell-delegate widgets (quiz etc.) keep their local behavior. */
   body.pg-file #pg-actions,
+  body.pg-file [data-pg-action],
   body.pg-file [data-pg-claude] { display: none !important; }
 
   /* code blocks (PROTOCOL.md): <pre data-pg-code="js|html|css"> gets tokens + line numbers */
@@ -178,7 +181,7 @@
   var pollFailures = 0;
   var toastTimer = null;
   var doneTimer = null;
-  var ended = false;           // set after this page sends `done`
+  var ended = false;           // set after this page sends action "done"
 
   /* ---------- UI helpers ---------- */
 
@@ -247,7 +250,7 @@
     function sendAmend() {
       var text = input.value.replace(/^\s+|\s+$/g, '');
       if (!text) return;
-      pg.feedback(text);
+      pg.input(text);
       input.value = '';
     }
     el('pg-sb-amend-send').onclick = sendAmend;
@@ -319,7 +322,7 @@
         b.onclick = function () {
           setBusyView();
           if (typeof choice.action === 'string') pg.action(choice.action, choice.data);
-          else pg.feedback(choice.text);
+          else pg.input(choice.text);
         };
         host.appendChild(b);
       })(choices[i], i);
@@ -502,6 +505,7 @@
 
   function formatForPrompt(msg) {
     var lines = ['[playground feedback]', 'type: ' + msg.type];
+    if (msg.action) lines.push('action: ' + msg.action);
     if (msg.text) lines.push('text: ' + msg.text);
     if (msg.target) lines.push('target: ' + (typeof msg.target === 'string' ? msg.target : JSON.stringify(msg.target)));
     if (msg.data && Object.keys(msg.data).length) lines.push('data: ' + JSON.stringify(msg.data));
@@ -516,12 +520,13 @@
       type: type,
       text: payload.text || undefined,
       target: payload.target || undefined,
+      action: payload.action || undefined,
       data: payload.data || undefined,
       nonce: makeNonce()
     };
     if (mode === 'api') {
       post('/api/message', msg, function () {
-        if (msg.type === 'done') endedView(); // server exit is expected now
+        if (type === 'action' && msg.action === 'done') endedView(); // server exit is expected now
         else setBusyView(); // optimistic: server flips to working on accept anyway
       }, function () {
         // a failed send only toasts - degrade-to-fallback is decided by the
@@ -536,18 +541,40 @@
     }
   };
 
-  pg.feedback = function (text, target) { pg.send('feedback', { text: text, target: target }); };
-  pg.action = function (action, extra) {
-    var data = { action: action };
-    if (extra) { for (var k in extra) { if (extra.hasOwnProperty(k)) data[k] = extra[k]; } }
-    pg.send('action', { data: data });
-  };
-  pg.answer = function (questionId, choice, correct) {
-    pg.send('answer', { data: { questionId: questionId, choice: choice, correct: !!correct } });
-  };
-  pg.regenerate = function (scope) { pg.send('regenerate', { data: { scope: scope || 'page' } }); };
-  pg.done = function (data) { pg.send('done', { data: data }); };
+  // The whole send surface mirrors the wire 1:1 (PROTOCOL.md /api/message):
+  // two functions, two message types.
+  pg.input = function (text, target) { pg.send('user-input', { text: text, target: target }); };
+  pg.action = function (action, data) { pg.send('action', { action: action, data: data }); };
   pg.mode = function () { return mode; };
+
+  // Declarative wiring (PROTOCOL.md Browser helper): any element carrying
+  // data-pg-action sends without inline JS; nearest such ancestor wins.
+  // File mode hides these elements entirely, so no mode check is needed here.
+  function findPgAction(node) {
+    while (node && node.getAttribute) {
+      if (node.getAttribute('data-pg-action')) return node;
+      node = node.parentNode;
+    }
+    return null;
+  }
+
+  document.addEventListener('click', function (event) {
+    var node = findPgAction(event.target);
+    if (!node || ended) return;
+    var sb = el('pg-sidebar');
+    if (sb && sb.className.indexOf('pg-busy') !== -1) return; // send in flight
+    var data;
+    var raw = node.getAttribute('data-pg-data');
+    if (raw) {
+      try {
+        data = JSON.parse(raw);
+      } catch (e) {
+        data = undefined;
+        if (window.console && console.warn) console.warn('pg: invalid data-pg-data JSON ignored', raw);
+      }
+    }
+    pg.action(node.getAttribute('data-pg-action'), data);
+  });
   pg.takeText = function (id) {
     var n = document.getElementById(id);
     if (!n) return '';
